@@ -1,0 +1,553 @@
+import {
+  Extension,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  Text,
+} from "@codemirror/state";
+import {
+  Decoration,
+  DecorationSet,
+  EditorView,
+  ViewPlugin,
+  ViewUpdate,
+  WidgetType,
+} from "@codemirror/view";
+import {
+  App,
+  editorInfoField,
+  editorLivePreviewField,
+} from "obsidian";
+import { resolveThreadsForDocument } from "../anchor/blockAnchorEngine";
+import { findBlockAtLine, parseMarkdownBlocks } from "../anchor/blockParser";
+import { ThreadManager, getEphemeralBlockKey } from "../core/threadManager";
+import { isExcludedProjectPath } from "../memory/projectResolver";
+import type {
+  ParsedBlock,
+  PluginSettings,
+  ThreadDocument,
+} from "../types/models";
+import { ThreadCardView } from "../ui/threadCardComponent";
+
+export const refreshBlockMindEffect = StateEffect.define<void>();
+export const setHoverBlockLineEffect = StateEffect.define<number | null>();
+
+const cardComponentByDom = new WeakMap<HTMLElement, ThreadCardView>();
+
+class ThreadCardWidget extends WidgetType {
+  constructor(
+    private readonly app: App,
+    private readonly threadManager: ThreadManager,
+    private readonly getSettings: () => PluginSettings,
+    private readonly sourcePath: string,
+    private readonly block: ParsedBlock,
+    private readonly threads: ThreadDocument[],
+    private readonly isStale: boolean,
+    private readonly recovered: boolean,
+    private readonly signature: string,
+    private readonly mountedRegistry: Map<string, Set<ThreadCardView>>
+  ) {
+    super();
+  }
+
+  eq(other: WidgetType): boolean {
+    return (
+      other instanceof ThreadCardWidget && other.signature === this.signature
+    );
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const wrapper = document.createElement("div");
+    wrapper.className = "blockmind-cm-widget-host";
+    wrapper.contentEditable = "false";
+    wrapper.setAttribute("contenteditable", "false");
+    const card = new ThreadCardView(
+      this.app,
+      wrapper,
+      this.threadManager,
+      this.getSettings,
+      {
+        sourcePath: this.sourcePath,
+        block: this.block,
+        threads: this.threads,
+        isStale: this.isStale,
+        recoveredByFingerprint: this.recovered,
+      }
+    );
+    card.load();
+    cardComponentByDom.set(wrapper, card);
+    let set = this.mountedRegistry.get(this.signature);
+    if (!set) {
+      set = new Set();
+      this.mountedRegistry.set(this.signature, set);
+    }
+    set.add(card);
+    return wrapper;
+  }
+
+  destroy(dom: HTMLElement): void {
+    const card = cardComponentByDom.get(dom);
+    if (card) {
+      const set = this.mountedRegistry.get(this.signature);
+      if (set) {
+        set.delete(card);
+        if (set.size === 0) {
+          this.mountedRegistry.delete(this.signature);
+        }
+      }
+      card.unload();
+      cardComponentByDom.delete(dom);
+    }
+  }
+}
+
+class EphemeralComposerWidget extends WidgetType {
+  constructor(
+    private readonly app: App,
+    private readonly threadManager: ThreadManager,
+    private readonly getSettings: () => PluginSettings,
+    private readonly sourcePath: string,
+    private readonly block: ParsedBlock,
+    private readonly signature: string
+  ) {
+    super();
+  }
+
+  eq(other: WidgetType): boolean {
+    return (
+      other instanceof EphemeralComposerWidget &&
+      other.signature === this.signature
+    );
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const wrapper = document.createElement("div");
+    wrapper.className = "blockmind-cm-widget-host";
+    wrapper.contentEditable = "false";
+    wrapper.setAttribute("contenteditable", "false");
+    const card = new ThreadCardView(
+      this.app,
+      wrapper,
+      this.threadManager,
+      this.getSettings,
+      {
+        sourcePath: this.sourcePath,
+        block: this.block,
+        threads: [],
+        ephemeral: this.threadManager.ephemeralComposer || undefined,
+      }
+    );
+    card.load();
+    cardComponentByDom.set(wrapper, card);
+    return wrapper;
+  }
+
+  destroy(dom: HTMLElement): void {
+    const card = cardComponentByDom.get(dom);
+    if (card) {
+      card.unload();
+      cardComponentByDom.delete(dom);
+    }
+  }
+}
+
+class AddThreadPillWidget extends WidgetType {
+  constructor(
+    private readonly threadManager: ThreadManager,
+    private readonly sourcePath: string,
+    private readonly block: ParsedBlock,
+    private readonly signature: string
+  ) {
+    super();
+  }
+
+  eq(other: WidgetType): boolean {
+    return (
+      other instanceof AddThreadPillWidget &&
+      other.signature === this.signature
+    );
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const host = document.createElement("div");
+    host.className = "blockmind-add-bar";
+    host.contentEditable = "false";
+    host.setAttribute("contenteditable", "false");
+
+    const btn = document.createElement("button");
+    btn.className = "blockmind-add-btn";
+    btn.type = "button";
+    btn.title = "在该段下方添加独立 AI 对话";
+    btn.innerHTML = `<span class="blockmind-add-plus">+</span><span>Chat</span>`;
+
+    btn.addEventListener("mousedown", (e) => {
+      // Prevent editor blur/cursor jump when clicking the `+` button
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const sel = view.state.selection.main;
+      let selectedQuote = "";
+      if (!sel.empty && sel.to - sel.from <= 1200) {
+        selectedQuote = view.state.doc.sliceString(sel.from, sel.to).trim();
+      }
+      this.threadManager.openEphemeralComposer(this.sourcePath, this.block, {
+        initialQuote: selectedQuote || undefined,
+      });
+    });
+
+    host.appendChild(btn);
+    return host;
+  }
+}
+
+/**
+ * Creates the CodeMirror 6 Live Preview extension suite:
+ * - StateField-backed block widgets (avoiding ViewPlugin block decoration errors);
+ * - Zero-overhead single-block `+` trigger rendered ONLY for the active hovered/focused block;
+ * - Strict ignoreEvent() so typing inside inline threads never edits the Markdown note.
+ */
+export function createBlockMindEditorExtension(
+  app: App,
+  threadManager: ThreadManager,
+  getSettings: () => PluginSettings
+): Extension[] {
+  const parsedCache = new WeakMap<Text, ParsedBlock[]>();
+  const mountedCardsBySig = new Map<string, Set<ThreadCardView>>();
+
+  const getBlocksCached = (doc: Text): ParsedBlock[] => {
+    let blocks = parsedCache.get(doc);
+    if (!blocks) {
+      blocks = parseMarkdownBlocks(doc.toString());
+      parsedCache.set(doc, blocks);
+    }
+    return blocks;
+  };
+
+  const activeBlockLineField = StateField.define<number | null>({
+    create(state) {
+      const head = state.selection.main.head;
+      return state.doc.lineAt(head).number - 1;
+    },
+    update(value, tr) {
+      for (const eff of tr.effects) {
+        if (eff.is(setHoverBlockLineEffect)) {
+          return eff.value;
+        }
+      }
+      if (tr.selection && !tr.docChanged) {
+        return tr.state.doc.lineAt(tr.selection.main.head).number - 1;
+      }
+      if (tr.docChanged) {
+        const activeEl =
+          typeof document !== "undefined" ? document.activeElement : null;
+        if (activeEl?.closest?.(".blockmind-widget-root")) {
+          return value;
+        }
+        return tr.state.doc.lineAt(tr.state.selection.main.head).number - 1;
+      }
+      return value;
+    },
+  });
+
+  const buildDecorations = (
+    state: EditorView["state"],
+    activeLine: number | null
+  ): DecorationSet => {
+    const info = state.field(editorInfoField, false);
+    const sourcePath = info?.file?.path;
+    if (!sourcePath) return Decoration.none;
+
+    const isLivePreview = state.field(editorLivePreviewField, false);
+    if (isLivePreview === false) return Decoration.none;
+
+    const settings = getSettings();
+    if (isExcludedProjectPath(sourcePath, settings)) {
+      return Decoration.none;
+    }
+
+    const blocks = getBlocksCached(state.doc);
+    if (blocks.length === 0) return Decoration.none;
+
+    const threads = threadManager.getThreadsForSource(sourcePath);
+    const { attached } = resolveThreadsForDocument(
+      state.doc.toString(),
+      threads,
+      sourcePath,
+      blocks
+    );
+
+    const ephemeral =
+      threadManager.ephemeralComposer?.sourcePath === sourcePath
+        ? threadManager.ephemeralComposer
+        : null;
+
+    let ephemeralTargetBlock: ParsedBlock | undefined;
+    if (ephemeral) {
+      ephemeralTargetBlock =
+        blocks.find((b) => getEphemeralBlockKey(b) === ephemeral.blockKey) ||
+        blocks.find((b) => b.contentHash === ephemeral.block.contentHash) ||
+        blocks.find((b) => b.startLine === ephemeral.block.startLine);
+    }
+
+    const occupiedLines = new Set<number>();
+    const pendingWidgets: Array<{ pos: number; deco: Decoration }> = [];
+    const deferredAnchorUpdates: Array<{
+      sig: string;
+      block: ParsedBlock;
+      isStale: boolean;
+      recovered: boolean;
+    }> = [];
+
+    for (const anchor of attached) {
+      const lineNum1 = Math.min(
+        state.doc.lines,
+        Math.max(1, anchor.block.anchorLine + 1)
+      );
+      const pos = state.doc.line(lineNum1).to;
+      occupiedLines.add(anchor.block.startLine);
+
+      // Structural-only signature: CM6 keeps DOM widget alive across streaming, starring, mode switches, and text edits
+      const sig = `${sourcePath}#${anchor.block.blockId || anchor.block.startLine}#${anchor.threads.map((t) => t.threadId).join(",")}`;
+      if (mountedCardsBySig.has(sig)) {
+        deferredAnchorUpdates.push({
+          sig,
+          block: anchor.block,
+          isStale: anchor.isStale,
+          recovered: anchor.recoveredByFingerprint,
+        });
+      }
+
+      pendingWidgets.push({
+        pos,
+        deco: Decoration.widget({
+          widget: new ThreadCardWidget(
+            app,
+            threadManager,
+            getSettings,
+            sourcePath,
+            anchor.block,
+            anchor.threads,
+            anchor.isStale,
+            anchor.recoveredByFingerprint,
+            sig,
+            mountedCardsBySig
+          ),
+          side: 1,
+          block: true,
+        }),
+      });
+    }
+
+    if (deferredAnchorUpdates.length > 0) {
+      queueMicrotask(() => {
+        for (const item of deferredAnchorUpdates) {
+          const cards = mountedCardsBySig.get(item.sig);
+          if (!cards) continue;
+          for (const card of cards) {
+            card.updateAnchorMetadata(item.block, item.isStale, item.recovered);
+          }
+        }
+      });
+    }
+
+    if (
+      ephemeral &&
+      ephemeralTargetBlock &&
+      !occupiedLines.has(ephemeralTargetBlock.startLine)
+    ) {
+      const lineNum1 = Math.min(
+        state.doc.lines,
+        Math.max(1, ephemeralTargetBlock.anchorLine + 1)
+      );
+      const pos = state.doc.line(lineNum1).to;
+      occupiedLines.add(ephemeralTargetBlock.startLine);
+
+      const sig = `eph#${sourcePath}#${ephemeral.blockKey}#${ephemeral.forkParent?.threadId || ""}#${ephemeral.nonce}`;
+      pendingWidgets.push({
+        pos,
+        deco: Decoration.widget({
+          widget: new EphemeralComposerWidget(
+            app,
+            threadManager,
+            getSettings,
+            sourcePath,
+            ephemeralTargetBlock,
+            sig
+          ),
+          side: 1,
+          block: true,
+        }),
+      });
+    }
+
+    // Zero-overhead `+` pill: render ONLY under the 1 active hovered/cursor block if it has no widget yet
+    if (activeLine !== null) {
+      const activeBlock = findBlockAtLine(blocks, activeLine);
+      if (activeBlock && !occupiedLines.has(activeBlock.startLine)) {
+        const lineNum1 = Math.min(
+          state.doc.lines,
+          Math.max(1, activeBlock.anchorLine + 1)
+        );
+        const pos = state.doc.line(lineNum1).to;
+        const sig = `add#${sourcePath}#${activeBlock.startLine}#${activeBlock.contentHash}`;
+        pendingWidgets.push({
+          pos,
+          deco: Decoration.widget({
+            widget: new AddThreadPillWidget(
+              threadManager,
+              sourcePath,
+              activeBlock,
+              sig
+            ),
+            side: 1,
+            block: true,
+          }),
+        });
+      }
+    }
+
+    pendingWidgets.sort((a, b) => a.pos - b.pos);
+    const builder = new RangeSetBuilder<Decoration>();
+    for (const item of pendingWidgets) {
+      builder.add(item.pos, item.pos, item.deco);
+    }
+    return builder.finish();
+  };
+
+  const blockMindField = StateField.define<DecorationSet>({
+    create(state) {
+      const activeLine = state.field(activeBlockLineField, false) ?? null;
+      return buildDecorations(state, activeLine);
+    },
+    update(deco, tr) {
+      let shouldRebuild = tr.docChanged;
+      for (const eff of tr.effects) {
+        if (
+          eff.is(refreshBlockMindEffect) ||
+          eff.is(setHoverBlockLineEffect)
+        ) {
+          shouldRebuild = true;
+        }
+      }
+      if (!shouldRebuild && tr.selection) {
+        const prevLine = tr.startState.field(activeBlockLineField, false);
+        const nextLine = tr.state.field(activeBlockLineField, false);
+        if (prevLine !== nextLine) shouldRebuild = true;
+      }
+      if (!shouldRebuild) return deco;
+
+      const activeLine = tr.state.field(activeBlockLineField, false) ?? null;
+      return buildDecorations(tr.state, activeLine);
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+
+  const coordinatorPlugin = ViewPlugin.fromClass(
+    class {
+      private unsubs: Array<() => void> = [];
+      private rafId: number | null = null;
+      private pendingRefresh = false;
+      private lastHoverBlockStart: number | null = null;
+
+      private onMouseMove = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.closest(".blockmind-widget-root") ||
+            target.closest(".blockmind-add-bar"))
+        ) {
+          return;
+        }
+        if (this.rafId !== null) return;
+        const x = e.clientX;
+        const y = e.clientY;
+        this.rafId = window.requestAnimationFrame(() => {
+          this.rafId = null;
+          const pos = this.view.posAtCoords({ x, y }, false);
+          if (pos === null) return;
+          const line = this.view.state.doc.lineAt(pos).number - 1;
+          const blocks = getBlocksCached(this.view.state.doc);
+          const block = findBlockAtLine(blocks, line);
+          const nextStart = block ? block.startLine : null;
+          if (nextStart !== this.lastHoverBlockStart) {
+            this.lastHoverBlockStart = nextStart;
+            this.view.dispatch({
+              effects: setHoverBlockLineEffect.of(line),
+            });
+          }
+        });
+      };
+
+      private onMouseLeave = () => {
+        if (this.rafId !== null) {
+          window.cancelAnimationFrame(this.rafId);
+          this.rafId = null;
+        }
+        this.lastHoverBlockStart = null;
+        const fallbackLine = this.view.hasFocus
+          ? this.view.state.doc.lineAt(this.view.state.selection.main.head)
+              .number - 1
+          : null;
+        this.view.dispatch({
+          effects: setHoverBlockLineEffect.of(fallbackLine),
+        });
+      };
+
+      constructor(private view: EditorView) {
+        this.view.dom.addEventListener("mousemove", this.onMouseMove);
+        this.view.dom.addEventListener("mouseleave", this.onMouseLeave);
+
+        const scheduleRefresh = () => {
+          if (this.pendingRefresh) return;
+          this.pendingRefresh = true;
+          window.requestAnimationFrame(() => {
+            this.pendingRefresh = false;
+            try {
+              this.view.dispatch({
+                effects: refreshBlockMindEffect.of(undefined),
+              });
+            } catch {
+              // Ignore if view was destroyed before frame fired
+            }
+          });
+        };
+
+        this.unsubs.push(
+          threadManager.on("threads-changed", scheduleRefresh),
+          threadManager.on("ui-state-changed", scheduleRefresh)
+        );
+      }
+
+      update(_update: ViewUpdate): void {
+        // StateField handles document/effect updates directly
+      }
+
+      destroy(): void {
+        this.view.dom.removeEventListener("mousemove", this.onMouseMove);
+        this.view.dom.removeEventListener("mouseleave", this.onMouseLeave);
+        if (this.rafId !== null) {
+          window.cancelAnimationFrame(this.rafId);
+        }
+        for (const u of this.unsubs) u();
+        this.unsubs = [];
+      }
+    }
+  );
+
+  return [activeBlockLineField, blockMindField, coordinatorPlugin];
+}

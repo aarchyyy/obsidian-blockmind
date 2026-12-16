@@ -1,0 +1,824 @@
+/* BlockMind — Obsidian Per-Block & Notebook AI Study Threads */
+
+/* 1. Subtle / Hidden Block ID Styling in Live Preview */
+body.blockmind-id-subtle .cm-line:not(.cm-active) .cm-blockid {
+  opacity: 0.22;
+  font-size: 0.72em;
+  transition: opacity 0.15s ease;
+}
+
+body.blockmind-id-subtle .cm-line.cm-active .cm-blockid {
+  opacity: 0.65;
+}
+
+body.blockmind-id-hidden .cm-line:not(.cm-active) .cm-blockid {
+  opacity: 0;
+  font-size: 0.1px;
+}
+
+body.blockmind-id-hidden .cm-line.cm-active .cm-blockid {
+  opacity: 0.65;
+  font-size: 0.8em;
+}
+
+/* 2. Minimal Hover/Focus `+ Chat` Trigger Bar */
+.blockmind-add-bar {
+  display: flex;
+  align-items: center;
+  margin: 2px 0 6px 0;
+  padding: 0 2px;
+}
+
+.blockmind-nb-add-bar {
+  margin: 4px 0 2px 0;
+}
+
+.blockmind-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px dashed var(--background-modifier-border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0.75;
+  transition: all 0.14s ease;
+}
+
+.blockmind-add-btn:hover {
+  opacity: 1;
+  color: var(--text-accent);
+  border-color: var(--interactive-accent);
+  background: var(--background-secondary);
+}
+
+.blockmind-add-plus {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--text-accent);
+}
+
+/* 3. Widget Hosts & Text Selection Isolation */
+.blockmind-cm-widget-host,
+.blockmind-rv-host,
+.blockmind-nb-host {
+  margin: 5px 0 10px 0;
+  font-family: var(--font-interface);
+  white-space: normal;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.blockmind-nb-host {
+  margin-top: 6px;
+}
+
+.blockmind-widget-root {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 4. Collapsed Pill */
+.blockmind-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.blockmind-pill:hover {
+  border-color: var(--interactive-accent);
+  background: var(--background-secondary-alt);
+}
+
+.blockmind-pill-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.blockmind-spark {
+  color: var(--text-accent);
+  font-weight: 700;
+}
+
+.blockmind-pill-count {
+  font-weight: 600;
+  color: var(--text-normal);
+  white-space: nowrap;
+}
+
+.blockmind-pill-preview {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blockmind-pill-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* 5. Expanded Inline Card (Minimal & Crisp) */
+.blockmind-card {
+  border: 1px solid var(--background-modifier-border);
+  border-left: 2.5px solid var(--interactive-accent);
+  border-radius: 10px;
+  background: var(--background-primary);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
+}
+
+.blockmind-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 9px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: 12px;
+}
+
+.blockmind-header-left,
+.blockmind-header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.blockmind-card-brand {
+  font-weight: 700;
+  color: var(--text-accent);
+  font-size: 13px;
+}
+
+.blockmind-fork-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+.blockmind-branch-tabs {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.blockmind-branch-tab {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.blockmind-branch-tab.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+
+.blockmind-overflow-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--background-secondary-alt);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* Badges & Compact Ghost Controls */
+.blockmind-mastery-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.blockmind-mastery-badge.is-unassessed {
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+.blockmind-mastery-badge.is-learning {
+  background: rgba(235, 160, 50, 0.16);
+  color: #e09124;
+}
+
+.blockmind-mastery-badge.is-shaky {
+  background: rgba(220, 90, 90, 0.16);
+  color: #df5b5b;
+}
+
+.blockmind-mastery-badge.is-mastered {
+  background: rgba(68, 185, 118, 0.18);
+  color: #39a96b;
+}
+
+.blockmind-stale-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(235, 160, 50, 0.2);
+  color: #e09124;
+  font-weight: 600;
+}
+
+.blockmind-pill-star {
+  color: #f0b429;
+}
+
+.blockmind-select {
+  font-size: 11px;
+  padding: 1px 5px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: var(--background-primary);
+  color: var(--text-muted);
+  max-width: 132px;
+  cursor: pointer;
+}
+
+.blockmind-select:hover,
+.blockmind-select:focus {
+  border-color: var(--background-modifier-border);
+  color: var(--text-normal);
+}
+
+.blockmind-mini-btn,
+.blockmind-tiny-btn,
+.blockmind-icon-btn {
+  font-size: 11px;
+  padding: 1px 7px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.blockmind-icon-btn {
+  min-width: 24px;
+  padding: 0 5px;
+}
+
+.blockmind-tiny-btn {
+  height: 20px;
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.blockmind-tiny-btn:hover {
+  background: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border);
+}
+
+.blockmind-mini-btn:hover,
+.blockmind-icon-btn:hover {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+
+.blockmind-mini-btn.is-active,
+.blockmind-icon-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+
+.blockmind-mini-btn.is-danger {
+  background: rgba(220, 60, 60, 0.18);
+  color: #e05252;
+  border-color: #e05252;
+}
+
+.blockmind-icon-btn.is-starred,
+.blockmind-tiny-btn.is-starred {
+  color: #f0b429;
+}
+
+/* Provenance & Stale Banner */
+.blockmind-provenance-panel,
+.blockmind-stale-banner,
+.blockmind-stale-old-box,
+.blockmind-rolling-summary {
+  padding: 6px 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary-alt);
+  color: var(--text-muted);
+}
+
+.blockmind-stale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(235, 160, 50, 0.1);
+  color: var(--text-normal);
+}
+
+/* Messages */
+.blockmind-messages {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 480px;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.blockmind-sidebar-card-host .blockmind-messages {
+  max-height: 62vh;
+}
+
+.blockmind-msg {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.blockmind-msg.is-user {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.blockmind-msg.is-assistant {
+  background: var(--background-primary-alt);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.blockmind-msg-quote {
+  font-size: 12px;
+  color: var(--text-muted);
+  border-left: 2px solid var(--interactive-accent);
+  padding-left: 8px;
+  margin-bottom: 5px;
+}
+
+.blockmind-msg-ref-badge {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-accent);
+  margin-bottom: 4px;
+}
+
+.blockmind-msg-user-text {
+  white-space: pre-wrap;
+}
+
+.blockmind-msg-body {
+  overflow-x: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.blockmind-msg-body > :first-child {
+  margin-top: 0;
+}
+
+.blockmind-msg-body > :last-child {
+  margin-bottom: 0;
+}
+
+.blockmind-streaming-text {
+  white-space: pre-wrap;
+}
+
+.blockmind-reasoning-box,
+.blockmind-reasoning-details,
+.blockmind-tool-details {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.blockmind-reasoning-body {
+  white-space: pre-wrap;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.blockmind-tool-list {
+  margin: 4px 0 0 16px;
+  padding: 0;
+}
+
+.blockmind-hidden {
+  display: none;
+}
+
+.blockmind-mastery-eval-banner {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: rgba(68, 185, 118, 0.14);
+  color: var(--text-normal);
+}
+
+.blockmind-msg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--background-modifier-border);
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+
+.blockmind-msg.is-assistant:hover .blockmind-msg-actions {
+  opacity: 1;
+}
+
+.blockmind-msg-model-tag {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  margin-right: auto;
+}
+
+/* Empty State & 4 Core Chips */
+.blockmind-empty-excerpt {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.blockmind-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.blockmind-chip-btn {
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.blockmind-chip-btn:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+.blockmind-chip-btn.is-accent {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+/* Composer & Tab Preset Pill */
+.blockmind-composer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.blockmind-attach-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.blockmind-attach-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--background-modifier-hover);
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.blockmind-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 44px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: 13px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.blockmind-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.blockmind-composer-left,
+.blockmind-composer-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.blockmind-tab-hint {
+  font-size: 11px;
+  height: 22px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--background-modifier-border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.blockmind-tab-hint:hover,
+.blockmind-tab-hint.is-active {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+.blockmind-send-btn {
+  font-size: 12px;
+  padding: 3px 12px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.blockmind-send-btn.is-stop {
+  background: rgba(220, 60, 60, 0.2);
+  color: #e05252;
+  border: 1px solid #e05252;
+}
+
+.blockmind-error-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(220, 80, 80, 0.45);
+  background: rgba(220, 80, 80, 0.1);
+  font-size: 12px;
+  color: var(--text-normal);
+}
+
+.blockmind-error-text {
+  flex: 1;
+  min-width: 160px;
+}
+
+.blockmind-error-actions {
+  display: flex;
+  gap: 5px;
+}
+
+/* Sidebar */
+.blockmind-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 8px;
+}
+
+.blockmind-sidebar-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding-bottom: 6px;
+}
+
+.blockmind-sidebar-tab {
+  flex: 1;
+  font-size: 12px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.blockmind-sidebar-tab.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.blockmind-sidebar-body {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.blockmind-sidebar-empty {
+  padding: 20px 10px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.blockmind-muted {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.blockmind-outline-toolbar,
+.blockmind-pinned-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.blockmind-outline-actions,
+.blockmind-orphan-actions,
+.blockmind-search-toggles,
+.blockmind-outline-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.blockmind-outline-filters {
+  margin-bottom: 8px;
+}
+
+.blockmind-outline-list,
+.blockmind-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.blockmind-outline-item {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  cursor: pointer;
+}
+
+.blockmind-outline-item:hover {
+  border-color: var(--interactive-accent);
+}
+
+.blockmind-outline-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.blockmind-outline-heading {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.blockmind-outline-excerpt {
+  font-size: 12px;
+  color: var(--text-normal);
+  margin-bottom: 3px;
+}
+
+.blockmind-outline-question {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.blockmind-search-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.blockmind-search-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.blockmind-search-row {
+  display: flex;
+  gap: 6px;
+}
+
+.blockmind-search-row .blockmind-select {
+  flex: 1;
+  max-width: none;
+}
+
+.blockmind-orphan-box {
+  margin-top: 14px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(235, 160, 50, 0.6);
+  background: rgba(235, 160, 50, 0.08);
+}
+
+.blockmind-orphan-item {
+  padding: 6px 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+/* Modals & Settings */
+.blockmind-modal-textarea {
+  width: 100%;
+  margin: 8px 0 12px 0;
+  box-sizing: border-box;
+  font-family: var(--font-monospace);
+  font-size: 12.5px;
+}
+
+.blockmind-modal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.blockmind-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.blockmind-setting-provider {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: var(--background-secondary-alt);
+}
+
+/* Responsive Mobile Compatibility */
+@media (max-width: 768px) {
+  .blockmind-pill {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .blockmind-card-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .blockmind-select {
+    max-width: 110px;
+  }
+  .blockmind-messages {
+    max-height: 360px;
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "name": "obsidian-blockmind",
+  "version": "0.1.0",
+  "description": "Per-paragraph isolated AI study threads with hierarchical project & stage memory, prompt-cached stage forking, and Markdown sidecar review.",
+  "main": "main.js",
+  "private": true,
+  "author": "Archy <https://github.com/aarchyyy>",
+  "homepage": "https://github.com/aarchyyy/obsidian-blockmind#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aarchyyy/obsidian-blockmind.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aarchyyy/obsidian-blockmind/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit --skipLibCheck",
+    "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "test": "vitest run",
+    "version": "node scripts/version-bump.mjs && git add manifest.json versions.json",
+    "link-vault": "node scripts/link-vault.mjs"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "ai",
+    "llm",
+    "study",
+    "markdown",
+    "jupyter",
+    "prompt-caching",
+    "knowledge-management"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@codemirror/language": "^6.10.0",
+    "@codemirror/state": "^6.4.0",
+    "@codemirror/view": "^6.26.0",
+    "@types/node": "^22.0.0",
+    "builtin-modules": "^4.0.0",
+    "esbuild": "^0.24.0",
+    "obsidian": "latest",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

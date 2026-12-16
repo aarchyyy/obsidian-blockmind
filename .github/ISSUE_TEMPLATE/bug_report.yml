@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a reproducible bug in BlockMind
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please remove any API keys or private notes before submitting.
+  - type: input
+    id: plugin_version
+    attributes:
+      label: BlockMind Version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: obsidian_version
+    attributes:
+      label: Obsidian Version & OS
+      placeholder: "Obsidian 1.7.x on macOS / Windows / Linux / iOS / Android"
+    validations:
+      required: true
+  - type: dropdown
+    id: view_mode
+    attributes:
+      label: View / Note Type
+      options:
+        - Live Preview (Markdown)
+        - Reading View (Markdown)
+        - Jupyter Notebook (.ipynb)
+        - Sidebar / Settings
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: AI Provider & Model (if applicable)
+      placeholder: "e.g., OpenAI gpt-4.1, DeepSeek deepseek-chat, Anthropic, Gemini, Ollama"
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a note in Live Preview
+        2. Click `+ Chat` on a block
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console errors or logs
+      description: Open DevTools (Cmd/Ctrl+Shift+I) and paste any relevant console error messages.
+      render: text

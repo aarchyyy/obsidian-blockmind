@@ -1,0 +1,10 @@
+{
+  "id": "obsidian-blockmind",
+  "name": "BlockMind",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Per-paragraph isolated AI study threads with hierarchical project & stage memory, prompt-cached stage forking, and Markdown sidecar review.",
+  "author": "Archy",
+  "authorUrl": "https://github.com/aarchyyy",
+  "isDesktopOnly": false
+}
