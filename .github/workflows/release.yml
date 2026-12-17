@@ -41,8 +41,12 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build production bundle
-        run: npm run build
+      - name: Build production bundle & agent kits
+        run: |
+          npm run build
+          npm run build:kits
+          tar -czf dist/blockmind-antigravity-plugin.tar.gz -C dist plugin-antigravity
+          tar -czf dist/blockmind-codex-kit.tar.gz -C dist codex-kit
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -52,4 +56,6 @@ jobs:
             manifest.json
             styles.css
             dist/blockmind-mcp.mjs
+            dist/blockmind-antigravity-plugin.tar.gz
+            dist/blockmind-codex-kit.tar.gz
           generate_release_notes: true

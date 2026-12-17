@@ -36,9 +36,10 @@ Long technical notes, papers, and notebooks are rarely read linearly—you want 
   - Recalls relevant prior Q&A cards into `turnContextMessage` via **3-way Hybrid Retrieval** (lexical BM25/FTS5 + directed concept dependency graph with `prerequisite` / `extends` / `contrasts` / `applies` edges + optional embedding vector RRF with `weakCardBoost`), keeping `stablePrefix` cache-stable.
 - **Per-Project Learning Profiles (`.blockmind.json`)**
   - Configure each project with a visual modal (`ProjectProfileEditModal` in Settings) supporting 5 teaching style presets (`bridge-first`, `feynman`, `deep-derivation`, `defense-drill`, `socratic`), custom `distillFocus`, `recallTopK`, `maxBridgeTokens`, `weakCardBoost`, and optional embedding provider/model settings.
-- **Local SQLite MCP Server (`blockmind-mcp`)**
-  - Ships a standalone stdio MCP server built on Node.js `>= 22.13` built-in `node:sqlite` + FTS5 + Float32 BLOB embeddings (zero native C++ addons).
-  - Incrementally syncs Vault `_ai_threads/_knowledge/` Markdown cards ↔ `knowledge.sqlite`, reads `.obsidian/plugins/obsidian-blockmind/data.json` automatically, supports both `Content-Length` and NDJSON framing, and exposes 7 tools (`recall_prior_qa`, `trace_concept_chain`, `distill_qa`, `list_knowledge_cards`, `update_card_mastery`, `get_project_profile`, `sync_vault`).
+- **Local SQLite MCP Server (`blockmind-mcp`) & Antigravity / Codex Agent Kits**
+  - Ships a standalone stdio MCP server built on Node.js `>= 22.13` built-in `node:sqlite` + FTS5 + Float32 BLOB embeddings (zero native C++ addons) with two-tier storage routing (global `~/.blockmind/vault` or bound Obsidian Vault, plus automatic project-local `.blockmind.json` override) and incremental `mtimeMs + size` sync.
+  - Exposes **9 model tools** (`recall_prior_qa`, `trace_concept_chain`, `distill_qa`, `list_knowledge_cards`, `update_card_mastery`, `get_project_profile`, `sync_vault`, `configure_learning_profile`, `open_workbench`) plus **4 App-only tools** (`visibility: ["app"]`, zero prompt-token overhead) backing a self-contained **3-in-1 Antigravity MCP App Workbench** (Knowledge Cards · Interactive SVG Concept Graph · 2-Tier Config & Presets).
+  - Packages ready-to-install **Antigravity Plugin** (`dist/plugin-antigravity/`) and **Codex Kit** (`dist/codex-kit/`) bundles with 5 shared skills (`blockmind-{study,quiz,distill,review,config}`), 5 scenario presets (`general`, `codebase`, `paper`, `defense`, `feynman`), and low-friction `AGENTS.md` rules.
 - **Multi-Provider Streaming, Dual-Model Routing & 5 Read-Only Tools**
   - Built-in adapters for **OpenAI** (including `o*` / `gpt-5` `max_completion_tokens`), **DeepSeek** (preserving `reasoning_content` across tool turns), **Anthropic Claude** (incremental cache breakpoints), **Google Gemini** (`x-goog-api-key` + `thoughtSignature`), and local **Ollama**, plus custom endpoints.
   - Route main Q&A to `chatModel` and summarization/distillation/compaction to `summaryModel` (falling back to `chatModel` if `summaryModel` has no key), with 5 strictly read-only project tools: `list_project_files`, `search_project_notes`, `read_note_section`, `recall_prior_qa`, and `trace_concept_chain`.
@@ -128,13 +129,21 @@ Pass `--copy` if you prefer copying files instead of symlinking.
 
 ---
 
-## Local SQLite MCP Server (`blockmind-mcp`)
+## Local SQLite MCP Server & Antigravity / Codex Integration
 
-BlockMind includes an optional stdio MCP server (`dist/blockmind-mcp.mjs`, also published in [GitHub Releases](https://github.com/aarchyyy/obsidian-blockmind/releases/latest)) so external coding assistants (Claude Code, Cursor, Codex, Antigravity, etc.) can recall prior distilled Q&A cards, trace concept chains, and save new distilled cards directly back into your Vault.
+BlockMind ships both a standalone stdio MCP server (`blockmind-mcp.mjs`) and turnkey distribution kits for **Antigravity** (with a self-contained 3-in-1 MCP App side-pane workbench) and **Codex** (in [GitHub Releases](https://github.com/aarchyyy/obsidian-blockmind/releases/latest) or built from source):
 
-1. Ensure **Node.js `>= 22.13.0`** is installed (`node -v`).
-2. Download `blockmind-mcp.mjs` from Releases (or run `npm run build:mcp` locally).
-3. Register the MCP server in your client config:
+```bash
+# Build & install locally into Antigravity, Codex, or both (Node.js >= 22.13)
+npm run install:antigravity
+npm run install:codex
+npm run install:all
+
+# Optional: bind your existing Obsidian Vault so Obsidian, Antigravity & Codex share one knowledge base
+node scripts/install-local.mjs --target all --copy --vault "/path/to/your/ObsidianVault"
+```
+
+Or register `blockmind-mcp.mjs` manually in any MCP client:
 
 ```json
 {
@@ -151,8 +160,8 @@ BlockMind includes an optional stdio MCP server (`dist/blockmind-mcp.mjs`, also 
 }
 ```
 
-- Automatically reads `_ai_threads` folder, `_ai_memory.md`, project scope, and optional embedding settings from `<Vault>/.obsidian/plugins/obsidian-blockmind/data.json` (can also be overridden via `--thread-folder`, `--db`, `BLOCKMIND_VAULT`, `BLOCKMIND_EMBEDDING_*`).
-- Available MCP tools: `recall_prior_qa`, `trace_concept_chain`, `distill_qa`, `list_knowledge_cards`, `update_card_mastery`, `get_project_profile`, and `sync_vault`.
+- **Two-tier config & 5 presets**: Resolves `DEFAULT → preset (general|codebase|paper|defense|feynman) → ~/.blockmind/config.json → <project>/.blockmind.json`, and auto-reads Obsidian `data.json` when bound to an Obsidian Vault.
+- **MCP tools**: 9 model tools (`recall_prior_qa`, `trace_concept_chain`, `distill_qa`, `list_knowledge_cards`, `update_card_mastery`, `get_project_profile`, `sync_vault`, `configure_learning_profile`, `open_workbench`) and 4 App-only UI tools (`app_workbench_state`, `app_get_card`, `app_mutate_card`, `app_save_config`).
 
 ---
 
@@ -208,13 +217,15 @@ Project boundaries can be configured in settings as **Whole Vault**, **Top-Level
 
 ```text
 obsidian-blockmind/
+├── agent-kit/         # Shared Skills (5), low-friction AGENTS.md & Antigravity plugin manifest/assets
 ├── src/
 │   ├── anchor/        # Markdown block parser, fingerprint matching & lazy ^ai-xxxxxx anchoring
+│   ├── app/           # Self-contained 3-in-1 MCP App Workbench (Cards · SVG Graph · Config)
 │   ├── core/          # ThreadManager state machine, locks, branching & streaming lifecycle
 │   ├── editor/        # Live Preview (CodeMirror 6), Reading View & .ipynb Notebook integrations
-│   ├── knowledge/     # Knowledge cards, auto-distillation, .blockmind.json profiles & hybrid retrieval
+│   ├── knowledge/     # Knowledge cards, auto-distillation, layered .blockmind.json profiles & hybrid retrieval
 │   ├── llm/           # Orchestrator, 5 read-only project tools, transport & provider adapters
-│   ├── mcp/           # Standalone Node >= 22.13 SQLite + FTS5 stdio MCP server & vaultSync
+│   ├── mcp/           # Node >= 22.13 SQLite + FTS5 stdio MCP server, scopeResolver, vaultSync & MCP App resources
 │   ├── memory/        # ContextAssembler (Stage-Base Prefix Forking), ProjectResolver & SummaryService
 │   ├── notebook/      # Jupyter .ipynb parser and cell output extractor
 │   ├── retrieval/     # Hybrid CJK/identifier tokenizer & BM25 index
@@ -223,10 +234,11 @@ obsidian-blockmind/
 │   ├── ui/            # ThreadCardView, 4-tab Review Sidebar, SettingsTab & Modals
 │   ├── utils/         # Pure-JS SHA-256, CommonMark fence state machine, path & token helpers
 │   └── main.ts        # Obsidian Plugin entry point
-├── tests/             # Vitest unit tests (13 suites, 59 tests) & Obsidian runtime mocks
-├── scripts/           # link-vault.mjs & version-bump.mjs
+├── tests/             # Vitest unit tests (17 suites, 74 tests) & Obsidian runtime mocks
+├── scripts/           # link-vault.mjs, version-bump.mjs, build-kits.mjs & install-local.mjs
 ├── esbuild.config.mjs # Obsidian plugin bundle config (mobile-safe, zero static Node builtins)
 ├── esbuild.mcp.mjs    # Standalone MCP server bundle config
+├── esbuild.app.mjs    # Single-file self-contained MCP App HTML bundle config
 ├── manifest.json      # Obsidian plugin manifest
 ├── versions.json      # Obsidian version compatibility map
 └── styles.css         # Plugin theme-aware styles
@@ -242,6 +254,8 @@ npm run typecheck   # Run TypeScript compiler checks
 npm test            # Run Vitest suite (tests/**/*.test.ts)
 npm run build       # Typecheck + production plugin bundle + dist/blockmind-mcp.mjs
 npm run build:mcp   # Build only dist/blockmind-mcp.mjs
+npm run build:app   # Build single-file MCP App workbench (dist/workbench.html)
+npm run build:kits  # Build Antigravity plugin & Codex kit distribution bundles
 ```
 
 For contributor workflow, release tagging rules, and security details, see [CONTRIBUTING.md](./CONTRIBUTING.md) and [SECURITY.md](./SECURITY.md).

@@ -36,9 +36,10 @@
   - **三路混合召回（Hybrid Retrieval）**：结合词汇 `BM25 / FTS5`、有向概念依赖图谱（`prerequisite` / `extends` / `contrasts` / `applies`）与可选向量检索 RRF（支持 `weakCardBoost` 薄弱卡加权），在提问时自动衔接旧知。
 - **项目级定制学习配置档（`.blockmind.json`）**
   - 在设置页内置可视化配置弹窗（`ProjectProfileEditModal`），支持 5 种教学风格预设（`以旧带新`、`费曼直觉类比`、`底层机制与公式推导`、`答辩评委追问`、`苏格拉底启发`）、自定义 `distillFocus`、召回条数/预算、薄弱卡加权与可选 Embedding 模型。
-- **内置本地 SQLite MCP 服务（`blockmind-mcp`）**
-  - 基于 Node.js `>= 22.13` 原生 `node:sqlite` + FTS5 + Float32 BLOB 构建，**零第三方原生编译依赖**。
-  - 双向增量同步 Vault `_ai_threads/_knowledge/` 与本地 `knowledge.sqlite`，自动读取插件 `data.json`，同时兼容 `Content-Length` 与 NDJSON stdio 协议，提供 7 个 MCP 工具：`recall_prior_qa`、`trace_concept_chain`、`distill_qa`、`list_knowledge_cards`、`update_card_mastery`、`get_project_profile`、`sync_vault`。
+- **本地 SQLite MCP 服务（`blockmind-mcp`）与 Antigravity / Codex 双端套件**
+  - 基于 Node.js `>= 22.13` 原生 `node:sqlite` + FTS5 + Float32 BLOB 构建，支持全局个人库（默认 `~/.blockmind/vault` 或绑定已有 Obsidian Vault）与项目本地模式双层路由，日常读写采用增量 `mtimeMs + size` 同步，避免多进程 SQLite 写锁争用。
+  - 暴露 **9 个模型工具**（`recall_prior_qa`、`trace_concept_chain`、`distill_qa`、`list_knowledge_cards`、`update_card_mastery`、`get_project_profile`、`sync_vault`、`configure_learning_profile`、`open_workbench`）与 **4 个 App 专用工具**（`visibility: ["app"]`，零 Prompt Token 开销），驱动单文件自包含的 **Antigravity 三合一侧栏工作台**（知识卡库 · 交互式 SVG 概念图谱 · 两级配置与预设）。
+  - 提供开箱即用的 **Antigravity Plugin**（`dist/plugin-antigravity/`）与 **Codex Kit**（`dist/codex-kit/`）分发包，内置 5 个双端共享技能（`blockmind-{study,quiz,distill,review,config}`）、5 套场景预设（`general`、`codebase`、`paper`、`defense`、`feynman`）与低打扰 `AGENTS.md` 规则。
 - **多协议流式调度、双模型分配与 5 个只读查库工具**
   - 内置 **OpenAI**（兼容 `o*`/`gpt-5` 的 `max_completion_tokens`）、**DeepSeek**（多轮工具调用透传 `reasoning_content`）、**Anthropic Claude**（增量历史缓存断点）、**Google Gemini**（`x-goog-api-key` 与 `thoughtSignature`）及本地 **Ollama**。
   - 主力问答与后台摘要/蒸馏/压缩支持独立配模型（摘要模型未填 Key 时自动回退主力模型），内置 5 个严格只读项目工具：`list_project_files`、`search_project_notes`、`read_note_section`、`recall_prior_qa`、`trace_concept_chain`。
@@ -128,13 +129,21 @@ npm run link-vault -- "/path/to/your/ObsidianVault"
 
 ---
 
-## 本地 SQLite MCP 服务（`blockmind-mcp`）
+## 本地 SQLite MCP 服务与 Antigravity / Codex 双端集成
 
-BlockMind 提供独立的 stdio MCP 服务（`dist/blockmind-mcp.mjs`，亦随 [GitHub Releases](https://github.com/aarchyyy/obsidian-blockmind/releases/latest) 一同分发），便于 Claude Code、Cursor、Codex、Antigravity 等外部 Agent 在编码或研究时直接召回历史蒸馏知识卡、追踪概念链并反哺新卡片。
+BlockMind 同时提供独立 stdio MCP 服务（`blockmind-mcp.mjs`）以及 **Antigravity 插件包**（含三合一 MCP App 侧栏工作台）和 **Codex 安装套件**（可从 [GitHub Releases](https://github.com/aarchyyy/obsidian-blockmind/releases/latest) 下载或源码一键安装）：
 
-1. 确认本机已安装 **Node.js `>= 22.13.0`**（`node -v`）。
-2. 从 Release 下载 `blockmind-mcp.mjs`（或在本地源码目录运行 `npm run build:mcp`）。
-3. 在客户端 MCP 配置中注册：
+```bash
+# 本地构建并一键安装到 Antigravity / Codex / 双端（需要 Node.js >= 22.13）
+npm run install:antigravity
+npm run install:codex
+npm run install:all
+
+# 可选：绑定已有 Obsidian Vault，实现 Obsidian + Antigravity + Codex 三端共享同一知识库
+node scripts/install-local.mjs --target all --copy --vault "/path/to/your/ObsidianVault"
+```
+
+也可在任意 MCP 客户端中手动注册 `blockmind-mcp.mjs`：
 
 ```json
 {
@@ -151,8 +160,8 @@ BlockMind 提供独立的 stdio MCP 服务（`dist/blockmind-mcp.mjs`，亦随 [
 }
 ```
 
-- 启动时自动读取 `<Vault>/.obsidian/plugins/obsidian-blockmind/data.json` 中的 `_ai_threads` 目录、`_ai_memory.md`、项目划分模式及可选向量配置（也可通过 `--thread-folder`、`--db`、`BLOCKMIND_VAULT`、`BLOCKMIND_EMBEDDING_*` 覆盖）。
-- 提供 7 个 MCP 工具：`recall_prior_qa`、`trace_concept_chain`、`distill_qa`、`list_knowledge_cards`、`update_card_mastery`、`get_project_profile`、`sync_vault`。
+- **两级配置与 5 套预设**：按 `DEFAULT → 预设 (general|codebase|paper|defense|feynman) → ~/.blockmind/config.json → <项目>/.blockmind.json` 分层合并，绑定 Obsidian Vault 时自动读取插件 `data.json`。
+- **MCP 工具**：9 个模型工具（`recall_prior_qa`、`trace_concept_chain`、`distill_qa`、`list_knowledge_cards`、`update_card_mastery`、`get_project_profile`、`sync_vault`、`configure_learning_profile`、`open_workbench`）与 4 个 App 专用工具（`app_workbench_state`、`app_get_card`、`app_mutate_card`、`app_save_config`）。
 
 ---
 
@@ -208,13 +217,15 @@ BlockMind 提供独立的 stdio MCP 服务（`dist/blockmind-mcp.mjs`，亦随 [
 
 ```text
 obsidian-blockmind/
+├── agent-kit/         # 5 个双端共享 Skills、低打扰 AGENTS.md 与 Antigravity 插件清单/图标
 ├── src/
 │   ├── anchor/        # Markdown 块解析、指纹相似度匹配与惰性 ^ai-xxxxxx 锚定
+│   ├── app/           # 单文件自包含三合一 MCP App 工作台（知识卡 · SVG 图谱 · 配置）
 │   ├── core/          # ThreadManager 状态机、并发锁、分支与流式生命周期
 │   ├── editor/        # Live Preview (CodeMirror 6)、Reading View 与 .ipynb 桥接
-│   ├── knowledge/     # 蒸馏知识卡、自动/批量蒸馏、.blockmind.json 配置与混合检索
+│   ├── knowledge/     # 蒸馏知识卡、自动/批量蒸馏、分层 .blockmind.json 配置与混合检索
 │   ├── llm/           # ChatOrchestrator、5 个只读查库工具、传输层与多模型适配
-│   ├── mcp/           # 独立 Node >= 22.13 SQLite + FTS5 stdio MCP 服务与 Vault 双向同步
+│   ├── mcp/           # Node >= 22.13 SQLite + FTS5 stdio MCP 服务、双层路由、Vault 同步与 App 资源
 │   ├── memory/        # ContextAssembler (Stage-Base Prefix Forking)、项目划分与摘要服务
 │   ├── notebook/      # Jupyter .ipynb 解析与输出提取
 │   ├── retrieval/     # 中英文 + 代码标识符混合分词与 BM25 检索索引
@@ -223,10 +234,11 @@ obsidian-blockmind/
 │   ├── ui/            # ThreadCardView、4 标签复习侧边栏、设置页与交互弹窗
 │   ├── utils/         # 纯 JS SHA-256、CommonMark 围栏状态机、路径与 Token 工具
 │   └── main.ts        # Obsidian 插件入口
-├── tests/             # Vitest 单元测试（13 个套件、59 条用例）与 Obsidian Mock
-├── scripts/           # link-vault.mjs 与 version-bump.mjs
+├── tests/             # Vitest 单元测试（17 个套件、74 条用例）与 Obsidian Mock
+├── scripts/           # link-vault.mjs、version-bump.mjs、build-kits.mjs 与 install-local.mjs
 ├── esbuild.config.mjs # Obsidian 插件构建配置（零静态 Node 内置依赖，兼容移动端）
 ├── esbuild.mcp.mjs    # 独立 MCP 服务构建配置
+├── esbuild.app.mjs    # 单文件自包含 MCP App HTML 构建配置
 ├── manifest.json      # Obsidian 插件清单
 ├── versions.json      # Obsidian 版本兼容映射
 └── styles.css         # 适配 Obsidian 明暗主题的样式表
@@ -242,6 +254,8 @@ npm run typecheck   # 运行 TypeScript 严格类型检查
 npm test            # 运行全部 Vitest 单元测试
 npm run build       # 类型检查 + 生产插件构建 + dist/blockmind-mcp.mjs
 npm run build:mcp   # 仅构建 dist/blockmind-mcp.mjs
+npm run build:app   # 构建单文件 MCP App 工作台 (dist/workbench.html)
+npm run build:kits  # 构建 Antigravity 插件与 Codex 分发包
 ```
 
 参与贡献、版本发布标签规范与安全模型说明请参见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [SECURITY.md](./SECURITY.md)。

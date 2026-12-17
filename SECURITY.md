@@ -14,7 +14,8 @@ BlockMind runs entirely on your own device inside Obsidian and (optionally) a lo
 
 | Version | Supported |
 | ------- | --------- |
-| `0.2.x` | Yes       |
+| `0.3.x` | Yes       |
+| `0.2.x` | Previous  |
 | `0.1.x` | Previous  |
 
 ## Reporting a Vulnerability

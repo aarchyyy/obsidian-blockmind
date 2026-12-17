@@ -31,14 +31,19 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build production bundle
-        run: npm run build
+      - name: Build production bundle & agent kits
+        run: |
+          npm run build
+          npm run build:kits
 
-      - name: Verify mobile-safe plugin bundle & MCP artifact
+      - name: Verify mobile-safe plugin bundle & distribution artifacts
         shell: bash
         run: |
           test -s main.js
           test -x dist/blockmind-mcp.mjs
+          test -s dist/workbench.html
+          test -f dist/plugin-antigravity/plugin.json
+          test -f dist/codex-kit/install.mjs
           if grep -qE 'require\(["'\''](fs|path|crypto|http|https|zlib|node:)' main.js; then
             echo "Error: main.js contains static Node built-in require() calls."
             exit 1

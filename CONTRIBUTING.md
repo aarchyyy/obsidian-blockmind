@@ -44,6 +44,8 @@ npm run typecheck   # TypeScript strict check (tsc --noEmit --skipLibCheck)
 npm test            # Vitest unit tests (tests/**/*.test.ts)
 npm run build       # Production plugin bundle (main.js) + MCP server (dist/blockmind-mcp.mjs)
 npm run build:mcp   # Build only dist/blockmind-mcp.mjs
+npm run build:app   # Build single-file MCP App workbench (dist/workbench.html)
+npm run build:kits  # Build Antigravity plugin & Codex kit bundles under dist/
 npm run mcp -- --vault "/path/to/your/TestVault"  # Run local MCP stdio server
 ```
 
