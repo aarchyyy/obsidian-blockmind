@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "blockmind": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/blockmind-mcp.mjs"
+      ]
+    }
+  }
+}

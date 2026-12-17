@@ -519,7 +519,10 @@ export function traceConceptChain(
   queryOrCardId: string,
   depth = 2
 ): ConceptChainResult {
-  const projectCards = cards.filter((c) => c.projectId === projectId);
+  const projectCards =
+    !projectId || projectId === "*"
+      ? [...cards]
+      : cards.filter((c) => c.projectId === projectId);
   const byId = new Map<string, KnowledgeCard>();
   for (const c of projectCards) byId.set(c.cardId, c);
 

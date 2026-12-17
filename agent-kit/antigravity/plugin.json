@@ -1,0 +1,17 @@
+{
+  "name": "blockmind",
+  "displayName": "BlockMind",
+  "version": "0.3.0",
+  "description": "Lightweight customizable AI learning engine: bridge-first prior knowledge recall, distilled Markdown+SQLite knowledge cards, concept dependency graph, mastery quizzes, and a 3-in-1 workbench.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Archy",
+    "url": "https://github.com/aarchyyy"
+  },
+  "repository": "https://github.com/aarchyyy/obsidian-blockmind",
+  "suggestedPrompts": [
+    "结合我的历史知识卡，以旧带新帮我讲透当前项目的核心架构",
+    "从我待消化的知识卡里抽查一道题，并根据我的回答更新掌握度",
+    "打开 BlockMind 工作台，帮我把当前项目切换为源码精读预设"
+  ]
+}

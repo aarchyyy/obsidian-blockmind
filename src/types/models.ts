@@ -220,6 +220,28 @@ export type TeachingStylePreset =
   | "defense-drill"
   | "socratic";
 
+export type DomainPresetId =
+  | "general"
+  | "codebase"
+  | "paper"
+  | "defense"
+  | "feynman"
+  | "custom";
+
+export type StorageScopeMode = "global" | "local";
+
+export interface CardSectionTemplate {
+  heading: string;
+  prompt: string;
+  required?: boolean;
+}
+
+export interface CardTemplateConfig {
+  extraSections?: CardSectionTemplate[];
+  customDistillPrompt?: string;
+  defaultTags?: string[];
+}
+
 export interface EmbeddingConfig {
   enabled: boolean;
   providerId: string;
@@ -237,6 +259,12 @@ export interface ProjectLearningProfile {
   minRecallScore: number;
   weakCardBoost: number;
   embedding?: EmbeddingConfig;
+  preset?: DomainPresetId;
+  storage?: StorageScopeMode;
+  projectId?: string;
+  autoBridge?: boolean;
+  autoSuggestDistill?: boolean;
+  cardTemplate?: CardTemplateConfig;
 }
 
 export interface PluginSettings {

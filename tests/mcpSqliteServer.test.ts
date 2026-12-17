@@ -156,6 +156,12 @@ describe("SqliteKnowledgeStore & BlockMind MCP Server", () => {
         "update_card_mastery",
         "get_project_profile",
         "sync_vault",
+        "configure_learning_profile",
+        "open_workbench",
+        "app_workbench_state",
+        "app_get_card",
+        "app_mutate_card",
+        "app_save_config",
       ]);
 
       // 1. distill_qa writes through to Vault Markdown card + SQLite

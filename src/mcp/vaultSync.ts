@@ -9,6 +9,7 @@ import {
 import {
   PROJECT_PROFILE_FILENAME,
   mergeLearningProfile,
+  resolveLayeredProfile,
 } from "../knowledge/profileSchema";
 import {
   DEFAULT_LEARNING_PROFILE,
@@ -186,23 +187,90 @@ export function writeCardToVault(
 }
 
 /**
+ * Deletes a KnowledgeCard Markdown file from Vault storage if it exists.
+ */
+export function deleteCardFromVault(
+  vaultDir: string,
+  threadFolder: string,
+  card: Pick<KnowledgeCard, "projectId" | "cardId">
+): boolean {
+  const normThreadRoot = normalizeVaultPath(threadFolder) || "_ai_threads";
+  const projectSlug = sanitizeFileSegment(card.projectId || "vault", 36);
+  const cardSeg = sanitizeFileSegment(card.cardId, 48);
+  const relPath = joinPosix(
+    normThreadRoot,
+    KNOWLEDGE_SUBFOLDER,
+    projectSlug,
+    `${cardSeg}.md`
+  );
+  const absPath = assertContainedPath(
+    vaultDir,
+    path.join(vaultDir, ...relPath.split("/"))
+  );
+  if (!fs.existsSync(absPath)) return false;
+  fs.unlinkSync(absPath);
+  return true;
+}
+
+/**
+ * Reads a raw partial `.blockmind.json` override from a directory without baking defaults.
+ */
+export function readRawProfileFromDisk(
+  dirAbs: string
+): Partial<ProjectLearningProfile> | null {
+  const pFile = path.join(path.resolve(dirAbs), PROJECT_PROFILE_FILENAME);
+  if (!fs.existsSync(pFile)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pFile, "utf8"));
+    return parsed && typeof parsed === "object"
+      ? (parsed as Partial<ProjectLearningProfile>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Atomically writes a project `.blockmind.json` override file to disk.
+ */
+export function writeProjectProfileToDisk(
+  targetRootDir: string,
+  partialProfile: Partial<ProjectLearningProfile>
+): string {
+  const resolvedRoot = path.resolve(targetRootDir);
+  fs.mkdirSync(resolvedRoot, { recursive: true });
+  const targetFile = path.join(resolvedRoot, PROJECT_PROFILE_FILENAME);
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(partialProfile)) {
+    if (v !== undefined) cleaned[k] = v;
+  }
+  const tmpPath = `${targetFile}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(cleaned, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, targetFile);
+  return targetFile;
+}
+
+/**
  * Reads `.blockmind.json` and `_ai_memory.md` directly from the Vault filesystem
  * so external Coding Agents inherit the same customization profile as Obsidian.
  */
 export function readProjectContextFromDisk(
   vaultDir: string,
   projectId: string,
-  memoryFileName = "_ai_memory.md"
+  memoryFileName = "_ai_memory.md",
+  globalProfile?: Partial<ProjectLearningProfile> | null
 ): {
   profile: ProjectLearningProfile;
   memoryMarkdown: string | null;
   profilePath: string | null;
+  rawProjectProfile: Partial<ProjectLearningProfile> | null;
 } {
   const candidateRoots =
     projectId &&
     projectId !== "vault" &&
     projectId !== "_root" &&
-    projectId !== "vault-default"
+    projectId !== "vault-default" &&
+    projectId !== "*"
       ? [
           assertContainedPath(
             vaultDir,
@@ -212,7 +280,7 @@ export function readProjectContextFromDisk(
         ]
       : [path.resolve(vaultDir)];
 
-  let profile = { ...DEFAULT_LEARNING_PROFILE };
+  let rawProjectProfile: Partial<ProjectLearningProfile> | null = null;
   let profilePath: string | null = null;
   let memoryMarkdown: string | null = null;
 
@@ -221,10 +289,7 @@ export function readProjectContextFromDisk(
     if (!profilePath && fs.existsSync(pFile)) {
       try {
         const raw = fs.readFileSync(pFile, "utf8");
-        profile = mergeLearningProfile(
-          DEFAULT_LEARNING_PROFILE,
-          JSON.parse(raw) as Partial<ProjectLearningProfile>
-        );
+        rawProjectProfile = JSON.parse(raw) as Partial<ProjectLearningProfile>;
         profilePath = toPosixRelative(vaultDir, pFile);
       } catch {
         // Ignore invalid override JSON
@@ -242,5 +307,11 @@ export function readProjectContextFromDisk(
     }
   }
 
-  return { profile, memoryMarkdown, profilePath };
+  const profile = globalProfile
+    ? resolveLayeredProfile(globalProfile, rawProjectProfile)
+    : rawProjectProfile
+      ? mergeLearningProfile(DEFAULT_LEARNING_PROFILE, rawProjectProfile)
+      : { ...DEFAULT_LEARNING_PROFILE };
+
+  return { profile, memoryMarkdown, profilePath, rawProjectProfile };
 }

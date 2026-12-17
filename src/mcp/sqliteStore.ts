@@ -54,6 +54,7 @@ interface SqlCardRow {
   origin: string;
   distilled_msg_count: number;
   content_hash: string;
+  custom_sections?: string | null;
   file_path: string | null;
   file_mtime_ms: number | null;
   file_size: number | null;
@@ -88,6 +89,7 @@ function rowToCard(row: SqlCardRow): KnowledgeCard {
     origin: row.origin === "mcp" ? "mcp" : "obsidian",
     distilledMsgCount: Number(row.distilled_msg_count) || 0,
     contentHash: row.content_hash,
+    customSections: row.custom_sections?.trim() || undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -147,6 +149,7 @@ export class SqliteKnowledgeStore {
         origin TEXT NOT NULL DEFAULT 'obsidian',
         distilled_msg_count INTEGER NOT NULL DEFAULT 0,
         content_hash TEXT NOT NULL,
+        custom_sections TEXT NOT NULL DEFAULT '',
         file_path TEXT,
         file_mtime_ms REAL,
         file_size INTEGER,
@@ -185,6 +188,16 @@ export class SqliteKnowledgeStore {
         FOREIGN KEY (card_id) REFERENCES cards(card_id) ON DELETE CASCADE
       );
     `);
+
+    // Additive migration for pre-0.3.0 databases lacking custom_sections
+    const cols = this.db
+      .prepare("PRAGMA table_info(cards)")
+      .all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "custom_sections")) {
+      this.db.exec(
+        "ALTER TABLE cards ADD COLUMN custom_sections TEXT NOT NULL DEFAULT ''"
+      );
+    }
   }
 
   close(): void {
@@ -274,9 +287,9 @@ export class SqliteKnowledgeStore {
           card_id, project_id, thread_id, source_path, block_id,
           heading_path_json, core_question, concise_answer,
           concepts_json, misconceptions_json, links_json,
-          mastery, origin, distilled_msg_count, content_hash,
+          mastery, origin, distilled_msg_count, content_hash, custom_sections,
           file_path, file_mtime_ms, file_size, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(card_id) DO UPDATE SET
           project_id = excluded.project_id,
           thread_id = excluded.thread_id,
@@ -292,6 +305,7 @@ export class SqliteKnowledgeStore {
           origin = excluded.origin,
           distilled_msg_count = excluded.distilled_msg_count,
           content_hash = excluded.content_hash,
+          custom_sections = excluded.custom_sections,
           file_path = COALESCE(excluded.file_path, cards.file_path),
           file_mtime_ms = COALESCE(excluded.file_mtime_ms, cards.file_mtime_ms),
           file_size = COALESCE(excluded.file_size, cards.file_size),
@@ -313,6 +327,7 @@ export class SqliteKnowledgeStore {
         card.origin,
         card.distilledMsgCount,
         card.contentHash,
+        card.customSections ?? "",
         fileMeta?.filePath ?? null,
         fileMeta?.mtimeMs ?? null,
         fileMeta?.size ?? null,
@@ -325,7 +340,7 @@ export class SqliteKnowledgeStore {
     const conceptsTokens = tokenize(card.concepts.join(" ")).join(" ");
     const questionTokens = tokenize(card.coreQuestion).join(" ");
     const bodyTokens = tokenize(
-      `${card.conciseAnswer}\n${card.misconceptions.join(" ")}\n${card.headingPath.join(" ")}`
+      `${card.conciseAnswer}\n${card.misconceptions.join(" ")}\n${card.customSections ?? ""}\n${card.headingPath.join(" ")}`
     ).join(" ");
     this.db
       .prepare(
@@ -449,7 +464,7 @@ export class SqliteKnowledgeStore {
     const clauses: string[] = [];
     const args: Array<string | number> = [];
 
-    if (filters?.projectId) {
+    if (filters?.projectId && filters.projectId !== "*") {
       clauses.push("project_id = ?");
       args.push(filters.projectId);
     }
@@ -494,8 +509,9 @@ export class SqliteKnowledgeStore {
   }
 
   getStats(projectId?: string): { total: number; weak: number; vectors: number } {
-    const where = projectId ? "WHERE project_id = ?" : "";
-    const args = projectId ? [projectId] : [];
+    const scoped = projectId && projectId !== "*" ? projectId : undefined;
+    const where = scoped ? "WHERE project_id = ?" : "";
+    const args = scoped ? [scoped] : [];
     const counts = this.db
       .prepare(
         `SELECT
@@ -505,12 +521,12 @@ export class SqliteKnowledgeStore {
       )
       .get(...args) as { total: number; weak: number | null };
 
-    const vecCountRow = projectId
+    const vecCountRow = scoped
       ? (this.db
           .prepare(
             "SELECT COUNT(*) AS cnt FROM card_embeddings e JOIN cards c ON e.card_id = c.card_id WHERE c.project_id = ?"
           )
-          .get(projectId) as { cnt: number })
+          .get(scoped) as { cnt: number })
       : (this.db
           .prepare("SELECT COUNT(*) AS cnt FROM card_embeddings")
           .get() as { cnt: number });
@@ -520,6 +536,147 @@ export class SqliteKnowledgeStore {
       weak: Number(counts.weak) || 0,
       vectors: Number(vecCountRow.cnt) || 0,
     };
+  }
+
+  listProjects(): Array<{
+    projectId: string;
+    total: number;
+    weak: number;
+    mastered: number;
+    unassessed: number;
+    updatedAt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT
+           project_id,
+           COUNT(*) AS total,
+           SUM(CASE WHEN mastery IN ('learning', 'shaky') THEN 1 ELSE 0 END) AS weak,
+           SUM(CASE WHEN mastery = 'mastered' THEN 1 ELSE 0 END) AS mastered,
+           SUM(CASE WHEN mastery = 'unassessed' THEN 1 ELSE 0 END) AS unassessed,
+           MAX(updated_at) AS updated_at
+         FROM cards
+         GROUP BY project_id
+         ORDER BY updated_at DESC`
+      )
+      .all() as Array<{
+      project_id: string;
+      total: number;
+      weak: number | null;
+      mastered: number | null;
+      unassessed: number | null;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      projectId: r.project_id,
+      total: Number(r.total) || 0,
+      weak: Number(r.weak) || 0,
+      mastered: Number(r.mastered) || 0,
+      unassessed: Number(r.unassessed) || 0,
+      updatedAt: r.updated_at || "",
+    }));
+  }
+
+  getGraphData(
+    projectId?: string,
+    limit = 80
+  ): {
+    nodes: Array<{
+      id: string;
+      projectId: string;
+      label: string;
+      mastery: MasteryStatus;
+      concepts: string[];
+      updatedAt: string;
+    }>;
+    edges: Array<{
+      source: string;
+      target: string;
+      relation: CardLinkRelation | "shared-concept";
+      reason?: string;
+    }>;
+  } {
+    const scoped = projectId && projectId !== "*" ? projectId : undefined;
+    const cards = this.listCards({ projectId: scoped, limit });
+    const cardSet = new Set(cards.map((c) => c.cardId));
+
+    const nodes = cards.map((c) => ({
+      id: c.cardId,
+      projectId: c.projectId,
+      label:
+        c.coreQuestion.length > 42
+          ? `${c.coreQuestion.slice(0, 41)}…`
+          : c.coreQuestion,
+      mastery: c.mastery,
+      concepts: c.concepts.slice(0, 6),
+      updatedAt: c.updatedAt,
+    }));
+
+    const edges: Array<{
+      source: string;
+      target: string;
+      relation: CardLinkRelation | "shared-concept";
+      reason?: string;
+    }> = [];
+    const seenEdgeKeys = new Set<string>();
+
+    for (const c of cards) {
+      for (const link of c.links) {
+        if (!cardSet.has(link.targetCardId) || link.targetCardId === c.cardId) {
+          continue;
+        }
+        const key = `${c.cardId}=>${link.targetCardId}:${link.relation}`;
+        if (seenEdgeKeys.has(key)) continue;
+        seenEdgeKeys.add(key);
+        edges.push({
+          source: c.cardId,
+          target: link.targetCardId,
+          relation: link.relation,
+          reason: link.reason,
+        });
+      }
+    }
+
+    // Add lightweight shared-concept links between cards lacking explicit edges
+    const byConcept = new Map<string, string[]>();
+    for (const c of cards) {
+      for (const con of c.concepts) {
+        const key = normalizeConceptKey(con);
+        if (!key) continue;
+        let arr = byConcept.get(key);
+        if (!arr) {
+          arr = [];
+          byConcept.set(key, arr);
+        }
+        arr.push(c.cardId);
+      }
+    }
+    for (const [con, ids] of byConcept.entries()) {
+      if (ids.length < 2 || ids.length > 6) continue;
+      for (let i = 0; i < ids.length - 1 && edges.length < 180; i++) {
+        const a = ids[i];
+        const b = ids[i + 1];
+        const fwd = `${a}=>${b}`;
+        const rev = `${b}=>${a}`;
+        const hasExplicit =
+          Array.from(seenEdgeKeys).some(
+            (k) => k.startsWith(`${fwd}:`) || k.startsWith(`${rev}:`)
+          );
+        if (hasExplicit) continue;
+        const pairKey = a < b ? `${a}<->${b}` : `${b}<->${a}`;
+        if (seenEdgeKeys.has(pairKey)) continue;
+        seenEdgeKeys.add(pairKey);
+        edges.push({
+          source: a,
+          target: b,
+          relation: "shared-concept",
+          reason: con,
+        });
+      }
+    }
+
+    return { nodes, edges };
   }
 
   /**
@@ -539,8 +696,12 @@ export class SqliteKnowledgeStore {
     conceptFilter?: string;
     masteryFilter?: MasteryStatus | "all";
   }): RecalledKnowledgeCard[] {
+    const scopedProjectId =
+      params.projectId && params.projectId !== "*"
+        ? params.projectId
+        : undefined;
     const projectCards = this.listCards({
-      projectId: params.projectId,
+      projectId: scopedProjectId,
     });
     if (projectCards.length === 0) return [];
 
@@ -556,18 +717,31 @@ export class SqliteKnowledgeStore {
       : "";
 
     if (ftsMatch) {
-      const ftsRows = this.db
-        .prepare(
-          `SELECT card_id, bm25(cards_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS rank_score
-           FROM cards_fts
-           WHERE project_id = ? AND cards_fts MATCH ?
-           ORDER BY rank_score ASC
-           LIMIT 24`
-        )
-        .all(params.projectId, ftsMatch) as Array<{
-        card_id: string;
-        rank_score: number;
-      }>;
+      const ftsRows = scopedProjectId
+        ? (this.db
+            .prepare(
+              `SELECT card_id, bm25(cards_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS rank_score
+               FROM cards_fts
+               WHERE project_id = ? AND cards_fts MATCH ?
+               ORDER BY rank_score ASC
+               LIMIT 24`
+            )
+            .all(scopedProjectId, ftsMatch) as Array<{
+            card_id: string;
+            rank_score: number;
+          }>)
+        : (this.db
+            .prepare(
+              `SELECT card_id, bm25(cards_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS rank_score
+               FROM cards_fts
+               WHERE cards_fts MATCH ?
+               ORDER BY rank_score ASC
+               LIMIT 24`
+            )
+            .all(ftsMatch) as Array<{
+            card_id: string;
+            rank_score: number;
+          }>);
 
       for (const r of ftsRows) {
         const card = cardById.get(r.card_id);
@@ -628,29 +802,50 @@ export class SqliteKnowledgeStore {
     // Channel 2: Optional Float32 BLOB Vector Cosine
     const vecRanked: Array<[string, number]> = [];
     if (params.queryVector && params.queryVector.length > 0) {
-      const vecRows = params.vectorModelKey
-        ? (this.db
-            .prepare(
-              `SELECT e.card_id, e.vector
-               FROM card_embeddings e
-               JOIN cards c ON e.card_id = c.card_id
-               WHERE c.project_id = ? AND e.model_key = ?`
-            )
-            .all(params.projectId, params.vectorModelKey) as Array<{
-            card_id: string;
-            vector: Uint8Array;
-          }>)
-        : (this.db
-            .prepare(
-              `SELECT e.card_id, e.vector
-               FROM card_embeddings e
-               JOIN cards c ON e.card_id = c.card_id
-               WHERE c.project_id = ?`
-            )
-            .all(params.projectId) as Array<{
-            card_id: string;
-            vector: Uint8Array;
-          }>);
+      let vecRows: Array<{ card_id: string; vector: Uint8Array }>;
+      if (scopedProjectId && params.vectorModelKey) {
+        vecRows = this.db
+          .prepare(
+            `SELECT e.card_id, e.vector
+             FROM card_embeddings e
+             JOIN cards c ON e.card_id = c.card_id
+             WHERE c.project_id = ? AND e.model_key = ?`
+          )
+          .all(scopedProjectId, params.vectorModelKey) as Array<{
+          card_id: string;
+          vector: Uint8Array;
+        }>;
+      } else if (scopedProjectId) {
+        vecRows = this.db
+          .prepare(
+            `SELECT e.card_id, e.vector
+             FROM card_embeddings e
+             JOIN cards c ON e.card_id = c.card_id
+             WHERE c.project_id = ?`
+          )
+          .all(scopedProjectId) as Array<{
+          card_id: string;
+          vector: Uint8Array;
+        }>;
+      } else if (params.vectorModelKey) {
+        vecRows = this.db
+          .prepare(
+            `SELECT e.card_id, e.vector
+             FROM card_embeddings e
+             WHERE e.model_key = ?`
+          )
+          .all(params.vectorModelKey) as Array<{
+          card_id: string;
+          vector: Uint8Array;
+        }>;
+      } else {
+        vecRows = this.db
+          .prepare("SELECT card_id, vector FROM card_embeddings")
+          .all() as Array<{
+          card_id: string;
+          vector: Uint8Array;
+        }>;
+      }
 
       for (const vr of vecRows) {
         const card = cardById.get(vr.card_id);
