@@ -1,6 +1,7 @@
-import { App, Component, MarkdownRenderer, Notice } from "obsidian";
+import { App, Component, Keymap, MarkdownRenderer, Notice } from "obsidian";
 import { EphemeralComposerState, ThreadManager } from "../core/threadManager";
 import type { MasteryCheckAction } from "../llm/orchestrator";
+import { isLocalhostBaseUrl } from "../llm/transport";
 import { resolveProjectForPath } from "../memory/projectResolver";
 import { isNotebookPath } from "../notebook/notebookParser";
 import type {
@@ -136,6 +137,7 @@ export class ThreadCardView extends Component {
   private mdRenderChild: Component | null = null;
   private shouldAutoFocusOnOpen = false;
   private lastRenderedMessageCount = 0;
+  private isSubmitting = false;
   private unsubscribers: Array<() => void> = [];
   private domCleanups: Array<() => void> = [];
 
@@ -160,6 +162,22 @@ export class ThreadCardView extends Component {
   onload(): void {
     this.attachDomIsolation();
     this.render();
+    const matchesTarget = (
+      payload?: Record<string, unknown>
+    ): boolean => {
+      if (!payload) return true;
+      const sp = payload.sourcePath as string | undefined;
+      if (sp && sp !== this.options.sourcePath) return false;
+      const tid = payload.threadId as string | undefined;
+      if (tid) {
+        const known = this.threadManager.getThread(tid);
+        if (known && known.blockId !== this.options.block.blockId) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     this.unsubscribers.push(
       this.threadManager.on("stream-updated", (payload) => {
         const tid = payload?.threadId as string | undefined;
@@ -168,18 +186,12 @@ export class ThreadCardView extends Component {
         }
       }),
       this.threadManager.on("threads-changed", (payload) => {
-        if (
-          !payload?.sourcePath ||
-          payload.sourcePath === this.options.sourcePath
-        ) {
+        if (matchesTarget(payload)) {
           this.refreshFromStore();
         }
       }),
       this.threadManager.on("ui-state-changed", (payload) => {
-        if (
-          !payload?.sourcePath ||
-          payload.sourcePath === this.options.sourcePath
-        ) {
+        if (matchesTarget(payload)) {
           this.refreshFromStore();
         }
       })
@@ -224,50 +236,80 @@ export class ThreadCardView extends Component {
       e.stopPropagation();
     };
 
+    const handleSelectAll = (e: KeyboardEvent): boolean => {
+      if (!((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")) {
+        return false;
+      }
+      const active = doc.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === "TEXTAREA" || active.tagName === "INPUT") &&
+        this.rootEl.contains(active)
+      ) {
+        return false;
+      }
+      const target = e.target as HTMLElement | null;
+      const msgScope =
+        target?.closest(".blockmind-msg-body") ||
+        target?.closest(".blockmind-msg") ||
+        this.rootEl.querySelector(".blockmind-messages");
+      if (!msgScope) return false;
+      const sel = doc.defaultView?.getSelection();
+      if (!sel) return false;
+      const range = doc.createRange();
+      range.selectNodeContents(msgScope);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      return true;
+    };
+
+    const onDocumentKeyDown = (e: KeyboardEvent) => {
+      if (!this.rootEl.isConnected) return;
+      const target = e.target as Node | null;
+      const active = doc.activeElement;
+      const sel = doc.defaultView?.getSelection();
+      const inside =
+        (target && this.rootEl.contains(target)) ||
+        (active && this.rootEl.contains(active)) ||
+        Boolean(
+          sel &&
+            !sel.isCollapsed &&
+            ((sel.anchorNode && this.rootEl.contains(sel.anchorNode)) ||
+              (sel.focusNode && this.rootEl.contains(sel.focusNode)))
+        );
+      if (!inside) return;
+      handleSelectAll(e);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       e.stopPropagation();
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
-        const active = doc.activeElement as HTMLElement | null;
-        if (
-          active &&
-          (active.tagName === "TEXTAREA" || active.tagName === "INPUT")
-        ) {
-          return;
-        }
-        const target = e.target as HTMLElement | null;
-        const msgScope =
-          target?.closest(".blockmind-msg-body") ||
-          target?.closest(".blockmind-msg") ||
-          this.rootEl.querySelector(".blockmind-messages");
-        if (msgScope) {
-          const sel = doc.defaultView?.getSelection();
-          if (sel) {
-            const range = doc.createRange();
-            range.selectNodeContents(msgScope);
-            sel.removeAllRanges();
-            sel.addRange(range);
-            e.preventDefault();
-          }
-        }
-      }
+      handleSelectAll(e);
     };
 
     doc.addEventListener("copy", onDocumentCopy, true);
+    doc.addEventListener("keydown", onDocumentKeyDown, true);
     this.rootEl.addEventListener("copy", stopOnly);
     this.rootEl.addEventListener("cut", stopOnly);
     this.rootEl.addEventListener("paste", stopOnly);
     this.rootEl.addEventListener("mousedown", stopOnly);
     this.rootEl.addEventListener("pointerdown", stopOnly);
+    this.rootEl.addEventListener("contextmenu", stopOnly);
+    this.rootEl.addEventListener("dblclick", stopOnly);
     this.rootEl.addEventListener("keydown", onKeyDown);
 
     this.domCleanups.push(() => {
       doc.removeEventListener("copy", onDocumentCopy, true);
+      doc.removeEventListener("keydown", onDocumentKeyDown, true);
       this.rootEl.removeEventListener("copy", stopOnly);
       this.rootEl.removeEventListener("cut", stopOnly);
       this.rootEl.removeEventListener("paste", stopOnly);
       this.rootEl.removeEventListener("mousedown", stopOnly);
       this.rootEl.removeEventListener("pointerdown", stopOnly);
+      this.rootEl.removeEventListener("contextmenu", stopOnly);
+      this.rootEl.removeEventListener("dblclick", stopOnly);
       this.rootEl.removeEventListener("keydown", onKeyDown);
     });
   }
@@ -319,6 +361,10 @@ export class ThreadCardView extends Component {
   private updateStreamingInPlace(threadId: string): void {
     const stream = this.threadManager.activeStreams.get(threadId);
     if (!stream) return;
+    if (!this.streamingBodyEl) {
+      this.render();
+      return;
+    }
 
     const msgContainer = this.rootEl.querySelector(
       ".blockmind-messages"
@@ -361,9 +407,6 @@ export class ThreadCardView extends Component {
       prevTextarea && this.rootEl.ownerDocument.activeElement === prevTextarea;
     const prevSelStart = prevTextarea?.selectionStart ?? 0;
     const prevSelEnd = prevTextarea?.selectionEnd ?? 0;
-    if (prevTextarea) {
-      this.draftText = prevTextarea.value;
-    }
 
     const prevMsgBox = this.rootEl.querySelector(
       ".blockmind-messages"
@@ -401,11 +444,27 @@ export class ThreadCardView extends Component {
         if (newTa) {
           requestAnimationFrame(() => newTa.focus());
         }
+      } else if (hadFocus) {
+        const nextTa = this.rootEl.querySelector(
+          "textarea.blockmind-input"
+        ) as HTMLTextAreaElement | null;
+        if (nextTa) {
+          nextTa.focus();
+          nextTa.setSelectionRange(prevSelStart, prevSelEnd);
+        }
       }
       return;
     }
 
     if (!activeThread) return;
+
+    const queuedQuote = this.threadManager.pendingQuotesByThread.get(
+      activeThread.threadId
+    );
+    if (queuedQuote) {
+      this.pendingQuote = queuedQuote;
+      this.threadManager.pendingQuotesByThread.delete(activeThread.threadId);
+    }
 
     const isExpanded =
       this.options.forceExpanded ||
@@ -528,7 +587,10 @@ export class ThreadCardView extends Component {
     ephemeral: EphemeralComposerState | undefined
   ): void {
     const settings = this.getSettings();
-    const card = this.rootEl.createDiv({ cls: "blockmind-card" });
+    const card = this.rootEl.createDiv({
+      cls: "blockmind-card",
+      attr: { tabindex: "-1" },
+    });
 
     // Minimalist Header
     const header = card.createDiv({ cls: "blockmind-card-header" });
@@ -567,74 +629,6 @@ export class ThreadCardView extends Component {
     const controls = header.createDiv({ cls: "blockmind-header-controls" });
 
     if (thread) {
-      const modeSelect = controls.createEl("select", {
-        cls: "blockmind-select",
-        attr: { title: "记忆范围" },
-      });
-      (Object.keys(MEMORY_MODE_LABELS) as MemoryMode[]).forEach((mode) => {
-        const opt = modeSelect.createEl("option", {
-          value: mode,
-          text: MEMORY_MODE_LABELS[mode],
-        });
-        if (thread.memoryMode === mode) opt.selected = true;
-      });
-      modeSelect.onchange = () => {
-        void this.threadManager.setMemoryMode(
-          thread.threadId,
-          modeSelect.value as MemoryMode
-        );
-      };
-
-      const modelSelect = controls.createEl("select", {
-        cls: "blockmind-select",
-        attr: { title: "单段切换模型" },
-      });
-      const defaultModelKey = `${settings.chatModel.providerId}::${settings.chatModel.model}`;
-      const defaultOpt = modelSelect.createEl("option", {
-        value: "",
-        text: settings.chatModel.model,
-      });
-      let matchedOverride =
-        !thread.modelOverride || thread.modelOverride === defaultModelKey;
-      if (matchedOverride) defaultOpt.selected = true;
-
-      for (const p of settings.providers) {
-        if (
-          !p.apiKey &&
-          !p.baseUrl.includes("127.0.0.1") &&
-          !p.baseUrl.includes("localhost")
-        ) {
-          continue;
-        }
-        for (const m of p.models) {
-          const val = `${p.id}::${m}`;
-          if (val === defaultModelKey) continue;
-          const opt = modelSelect.createEl("option", {
-            value: val,
-            text: m,
-          });
-          if (thread.modelOverride === val) {
-            opt.selected = true;
-            matchedOverride = true;
-          }
-        }
-      }
-      if (!matchedOverride && thread.modelOverride) {
-        const staleLabel =
-          thread.modelOverride.split("::").pop() || thread.modelOverride;
-        const staleOpt = modelSelect.createEl("option", {
-          value: thread.modelOverride,
-          text: `${staleLabel} (未配置)`,
-        });
-        staleOpt.selected = true;
-      }
-      modelSelect.onchange = () => {
-        void this.threadManager.setModelOverride(
-          thread.threadId,
-          modelSelect.value || undefined
-        );
-      };
-
       const masterySelect = controls.createEl("select", {
         cls: `blockmind-select blockmind-mastery-select is-${thread.mastery}`,
         attr: { title: "掌握度" },
@@ -680,7 +674,7 @@ export class ThreadCardView extends Component {
               )
             : 0;
         const provBtn = controls.createEl("button", {
-          text: cacheRate > 0 ? `⚡${cacheRate}%` : "ⓘ",
+          text: cacheRate > 0 ? `缓存 ${cacheRate}%` : "ⓘ",
           cls: this.provenanceOpen
             ? "blockmind-mini-btn is-active"
             : "blockmind-mini-btn",
@@ -718,7 +712,7 @@ export class ThreadCardView extends Component {
         cls: this.overflowOpen
           ? "blockmind-icon-btn is-active"
           : "blockmind-icon-btn",
-        attr: { title: "更多操作" },
+        attr: { title: "更多操作与模型/记忆设置" },
       });
       moreBtn.onclick = () => {
         this.overflowOpen = !this.overflowOpen;
@@ -738,9 +732,96 @@ export class ThreadCardView extends Component {
       cancelBtn.onclick = () => this.threadManager.closeEphemeralComposer();
     }
 
-    // Overflow menu bar (rare actions tucked away cleanly)
+    // Overflow menu bar (rare controls & mode/model overrides tucked away cleanly)
     if (thread && this.overflowOpen) {
       const overflowBar = card.createDiv({ cls: "blockmind-overflow-bar" });
+      const modeSelect = overflowBar.createEl("select", {
+        cls: "blockmind-select",
+        attr: { title: "记忆范围" },
+      });
+      (Object.keys(MEMORY_MODE_LABELS) as MemoryMode[]).forEach((mode) => {
+        const opt = modeSelect.createEl("option", {
+          value: mode,
+          text: `记忆: ${MEMORY_MODE_LABELS[mode]}`,
+        });
+        if (thread.memoryMode === mode) opt.selected = true;
+      });
+      modeSelect.onchange = () => {
+        void this.threadManager.setMemoryMode(
+          thread.threadId,
+          modeSelect.value as MemoryMode
+        );
+      };
+
+      const modelSelect = overflowBar.createEl("select", {
+        cls: "blockmind-select",
+        attr: { title: "单段切换模型" },
+      });
+      const defaultModelKey = `${settings.chatModel.providerId}::${settings.chatModel.model}`;
+      const defaultOpt = modelSelect.createEl("option", {
+        value: "",
+        text: `默认 (${settings.chatModel.model})`,
+      });
+      let matchedOverride =
+        !thread.modelOverride || thread.modelOverride === defaultModelKey;
+      if (matchedOverride) defaultOpt.selected = true;
+
+      for (const p of settings.providers) {
+        if (!p.apiKey && !isLocalhostBaseUrl(p.baseUrl)) {
+          continue;
+        }
+        for (const m of p.models) {
+          const val = `${p.id}::${m}`;
+          if (val === defaultModelKey) continue;
+          const opt = modelSelect.createEl("option", {
+            value: val,
+            text: m,
+          });
+          if (thread.modelOverride === val) {
+            opt.selected = true;
+            matchedOverride = true;
+          }
+        }
+      }
+      if (!matchedOverride && thread.modelOverride) {
+        const staleLabel =
+          thread.modelOverride.split("::").pop() || thread.modelOverride;
+        const staleOpt = modelSelect.createEl("option", {
+          value: thread.modelOverride,
+          text: `${staleLabel} (未配置)`,
+        });
+        staleOpt.selected = true;
+      }
+      modelSelect.onchange = () => {
+        void this.threadManager.setModelOverride(
+          thread.threadId,
+          modelSelect.value || undefined
+        );
+      };
+
+      const bridgeOn =
+        thread.bridgeEnabled ?? settings.learningProfile.enableBridgeByDefault;
+      const bridgeToggleBtn = overflowBar.createEl("button", {
+        text: bridgeOn ? "以旧带新: 开" : "以旧带新: 关",
+        cls: bridgeOn
+          ? "blockmind-mini-btn is-active"
+          : "blockmind-mini-btn",
+        attr: { title: "开启后新提问会自动检索本项目历史蒸馏知识卡以旧带新" },
+      });
+      bridgeToggleBtn.onclick = () => {
+        void this.threadManager.setBridgeEnabled(thread.threadId, !bridgeOn);
+      };
+
+      const distillCardBtn = overflowBar.createEl("button", {
+        text: "刷新知识卡",
+        cls: "blockmind-mini-btn",
+        attr: { title: "立即重新蒸馏该段落对话并写入项目知识库" },
+      });
+      distillCardBtn.onclick = () => {
+        this.overflowOpen = false;
+        void this.threadManager.distillThreadNow(thread.threadId);
+      };
+
       if (thread.messages.length >= 6) {
         const compactBtn = overflowBar.createEl("button", {
           text: "压缩前文",
@@ -1021,6 +1102,23 @@ export class ThreadCardView extends Component {
       this.options.sourcePath,
       this.mdRenderChild ?? this
     );
+    bodyEl.addEventListener("click", (e) => {
+      const link = (e.target as HTMLElement | null)?.closest(
+        "a.internal-link"
+      );
+      if (!link) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const href =
+        link.getAttribute("data-href") || link.getAttribute("href") || "";
+      if (href) {
+        void this.app.workspace.openLinkText(
+          href,
+          this.options.sourcePath,
+          Keymap.isModEvent(e)
+        );
+      }
+    });
 
     if (msg.suggestedMastery) {
       const masterySuggestion = row.createDiv({
@@ -1029,6 +1127,34 @@ export class ThreadCardView extends Component {
       masterySuggestion.createSpan({
         text: `练习评估：「${MASTERY_LABELS[msg.suggestedMastery]}」（可在右上角手动调整）`,
       });
+    }
+
+    if (msg.provenance?.bridgedCards && msg.provenance.bridgedCards.length > 0) {
+      const bridgeBar = row.createDiv({ cls: "blockmind-bridge-bar" });
+      bridgeBar.createSpan({
+        text: "关联旧知:",
+        cls: "blockmind-bridge-label",
+      });
+      for (const bc of msg.provenance.bridgedCards) {
+        const chip = bridgeBar.createEl("button", {
+          text: bc.coreQuestion.replace(/\s+/g, " ").slice(0, 26),
+          cls: "blockmind-bridge-link",
+          attr: {
+            title: `${bc.coreQuestion}${bc.sourcePath ? ` (${bc.sourcePath})` : ""}`,
+          },
+        });
+        chip.onclick = () => {
+          if (bc.sourcePath && bc.blockId) {
+            void this.threadManager.jumpToBlock(
+              bc.sourcePath,
+              bc.blockId,
+              bc.threadId
+            );
+          } else {
+            this.threadManager.openKnowledgeTab(bc.cardId);
+          }
+        };
+      }
     }
 
     const footer = row.createDiv({ cls: "blockmind-msg-actions" });
@@ -1144,8 +1270,12 @@ export class ThreadCardView extends Component {
     if (this.pendingQuote || this.pendingRefs.length > 0) {
       const attachBar = composer.createDiv({ cls: "blockmind-attach-bar" });
       if (this.pendingQuote) {
+        const qSnippet =
+          this.pendingQuote.length > 36
+            ? `${this.pendingQuote.slice(0, 36)}...`
+            : this.pendingQuote;
         const qPill = attachBar.createSpan({
-          text: `引用: "${this.pendingQuote.slice(0, 36)}..." ×`,
+          text: `引用: "${qSnippet}" ×`,
           cls: "blockmind-attach-pill",
         });
         qPill.onclick = () => {
@@ -1221,15 +1351,17 @@ export class ThreadCardView extends Component {
       ).open();
     };
 
-    const practiceBtn = leftTools.createEl("button", {
-      text: "练习",
-      cls: "blockmind-mini-btn",
-      attr: { title: "出题检验掌握度" },
-    });
-    practiceBtn.onclick = () => {
-      if (isStreaming) return;
-      void this.dispatchSend("", "quiz");
-    };
+    if (thread && thread.messages.length > 0) {
+      const practiceBtn = leftTools.createEl("button", {
+        text: "练习",
+        cls: "blockmind-mini-btn",
+        attr: { title: "出题检验掌握度" },
+      });
+      practiceBtn.onclick = () => {
+        if (isStreaming || this.isSubmitting) return;
+        void this.dispatchSend("", "quiz");
+      };
+    }
 
     let tabPillEl: HTMLButtonElement | null = null;
     const updateTabPillText = () => {
@@ -1248,15 +1380,15 @@ export class ThreadCardView extends Component {
       }
     };
 
-    const applyTabPreset = () => {
-      if (presets.length === 0) return;
+    const applyTabPreset = (): boolean => {
+      if (presets.length === 0) return false;
       if (textarea.value.trim() === "") {
         this.activePresetIdx = 0;
         textarea.value = presets[0].prompt;
         this.draftText = textarea.value;
         textarea.setSelectionRange(textarea.value.length, textarea.value.length);
         updateTabPillText();
-        return;
+        return true;
       }
       if (
         this.activePresetIdx !== null &&
@@ -1267,7 +1399,9 @@ export class ThreadCardView extends Component {
         this.draftText = textarea.value;
         textarea.setSelectionRange(textarea.value.length, textarea.value.length);
         updateTabPillText();
+        return true;
       }
+      return false;
     };
 
     if (presets.length > 0) {
@@ -1283,6 +1417,20 @@ export class ThreadCardView extends Component {
       };
     }
 
+    const clearExternalDomSelection = () => {
+      const sel = this.rootEl.ownerDocument.defaultView?.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const inside =
+        (sel.anchorNode && this.rootEl.contains(sel.anchorNode)) ||
+        (sel.focusNode && this.rootEl.contains(sel.focusNode));
+      if (!inside) {
+        sel.removeAllRanges();
+      }
+    };
+
+    textarea.onmousedown = clearExternalDomSelection;
+    textarea.onfocus = clearExternalDomSelection;
+
     textarea.oninput = () => {
       this.draftText = textarea.value;
       if (
@@ -1296,6 +1444,7 @@ export class ThreadCardView extends Component {
 
     textarea.onkeydown = (e) => {
       e.stopPropagation();
+      const isComposing = e.isComposing || e.keyCode === 229;
 
       if (
         e.key === "Tab" &&
@@ -1303,16 +1452,15 @@ export class ThreadCardView extends Component {
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
-        !e.isComposing
+        !isComposing
       ) {
-        if (presets.length > 0) {
+        if (applyTabPreset()) {
           e.preventDefault();
-          applyTabPreset();
         }
         return;
       }
 
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !isComposing) {
         if (!textarea.value.trim()) {
           if (!thread && this.options.ephemeral) {
             e.preventDefault();
@@ -1329,9 +1477,9 @@ export class ThreadCardView extends Component {
         return;
       }
 
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      if (e.key === "Enter" && !e.shiftKey && !isComposing) {
         e.preventDefault();
-        if (isStreaming) return;
+        if (isStreaming || this.isSubmitting) return;
         const text = textarea.value.trim();
         if (!text) return;
         void this.dispatchSend(
@@ -1413,6 +1561,8 @@ export class ThreadCardView extends Component {
     text: string,
     masteryAction?: MasteryCheckAction
   ): Promise<void> {
+    if (this.isSubmitting) return;
+    this.isSubmitting = true;
     const activeThread = this.getActiveThread();
     const quoteToSend = this.pendingQuote;
     const refsToSend = this.pendingRefs.slice();
@@ -1425,24 +1575,40 @@ export class ThreadCardView extends Component {
     this.activePresetIdx = null;
     this.pendingQuote = "";
     this.pendingRefs = [];
+    const domTa = this.rootEl.querySelector(
+      "textarea.blockmind-input"
+    ) as HTMLTextAreaElement | null;
+    if (domTa) domTa.value = "";
 
-    const saved = await this.threadManager.sendMessage({
-      sourcePath: this.options.sourcePath,
-      block: this.options.block,
-      existingThreadId: activeThread?.threadId,
-      userText: text,
-      quote: quoteToSend,
-      references: refsToSend,
-      masteryAction,
-      forkParent,
-    });
+    try {
+      const saved = await this.threadManager.sendMessage({
+        sourcePath: this.options.sourcePath,
+        block: this.options.block,
+        existingThreadId: activeThread?.threadId,
+        userText: text,
+        quote: quoteToSend,
+        references: refsToSend,
+        masteryAction,
+        forkParent,
+      });
 
-    // Preserve user draft if pre-flight check aborted before sending
-    if (!saved) {
+      // Preserve user draft if pre-flight check aborted before sending
+      if (!saved) {
+        this.draftText = prevDraft || text;
+        this.pendingQuote = quoteToSend;
+        this.pendingRefs = refsToSend;
+        this.render();
+      }
+    } catch (err) {
       this.draftText = prevDraft || text;
       this.pendingQuote = quoteToSend;
       this.pendingRefs = refsToSend;
       this.render();
+      new Notice(
+        `发送失败：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      this.isSubmitting = false;
     }
   }
 }

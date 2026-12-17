@@ -36,12 +36,16 @@ export function buildGeminiPayload(
       if (msg.content) parts.push({ text: msg.content });
       if (msg.toolCalls) {
         for (const tc of msg.toolCalls) {
-          parts.push({
+          const fcPart: Record<string, unknown> = {
             functionCall: {
               name: tc.name,
               args: tc.arguments,
             },
-          });
+          };
+          if (tc.thoughtSignature) {
+            fcPart.thoughtSignature = tc.thoughtSignature;
+          }
+          parts.push(fcPart);
         }
       }
       if (parts.length > 0) {
@@ -111,9 +115,21 @@ export function buildGeminiPayload(
         })),
       },
     ];
+    if (request.toolChoice === "none") {
+      payload.toolConfig = {
+        functionCallingConfig: { mode: "NONE" },
+      };
+    }
   }
 
   return payload;
+}
+
+export function normalizeGeminiBaseUrl(rawBaseUrl: string): string {
+  return rawBaseUrl
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/v1beta(?:\/models)?$/i, "");
 }
 
 export class GeminiAdapter implements LLMProviderAdapter {
@@ -121,18 +137,23 @@ export class GeminiAdapter implements LLMProviderAdapter {
     request: LLMRequest,
     onEvent: (event: LLMStreamEvent) => void
   ): Promise<void> {
-    const baseUrl = request.provider.baseUrl.replace(/\/+$/, "");
-    const model = encodeURIComponent(request.model);
-    const key = encodeURIComponent(request.provider.apiKey);
-    const url = `${baseUrl}/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${key}`;
+    const baseUrl = normalizeGeminiBaseUrl(request.provider.baseUrl);
+    const normalizedModel = request.model.trim().replace(/^models\//i, "");
+    const model = encodeURIComponent(normalizedModel);
+    const url = `${baseUrl}/v1beta/models/${model}:streamGenerateContent?alt=sse`;
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
+    if (request.provider.apiKey) {
+      headers["x-goog-api-key"] = request.provider.apiKey;
+    }
 
     const payload = buildGeminiPayload(request);
     let carry = "";
     let toolCounter = 0;
+    let emittedAnyContent = false;
+    let blockReason = "";
 
     const processLine = (rawLine: string) => {
       const line = rawLine.trim();
@@ -177,10 +198,12 @@ export class GeminiAdapter implements LLMProviderAdapter {
 
       const candidates = json.candidates as
         | Array<{
+            finishReason?: string;
             content?: {
               parts?: Array<{
                 text?: string;
                 thought?: boolean;
+                thoughtSignature?: string;
                 functionCall?: {
                   name?: string;
                   args?: Record<string, unknown>;
@@ -190,21 +213,36 @@ export class GeminiAdapter implements LLMProviderAdapter {
           }>
         | undefined;
 
+      const finishReason = candidates?.[0]?.finishReason;
+      if (
+        finishReason &&
+        (finishReason === "SAFETY" ||
+          finishReason === "RECITATION" ||
+          finishReason === "PROHIBITED_CONTENT" ||
+          finishReason === "BLOCKLIST")
+      ) {
+        blockReason = finishReason;
+      }
+
       const parts = candidates?.[0]?.content?.parts;
       if (!Array.isArray(parts)) return;
 
       for (const part of parts) {
         if (part.thought && part.text) {
+          emittedAnyContent = true;
           onEvent({ type: "reasoning-delta", delta: part.text });
         } else if (part.text) {
+          emittedAnyContent = true;
           onEvent({ type: "text-delta", delta: part.text });
         } else if (part.functionCall?.name) {
+          emittedAnyContent = true;
           onEvent({
             type: "tool-call",
             toolCall: {
               id: `gem_tc_${++toolCounter}`,
               name: part.functionCall.name,
               arguments: part.functionCall.args ?? {},
+              thoughtSignature: part.thoughtSignature,
             },
           });
         }
@@ -227,6 +265,9 @@ export class GeminiAdapter implements LLMProviderAdapter {
 
     if (carry.trim()) {
       processLine(carry);
+    }
+    if (!emittedAnyContent && blockReason) {
+      throw new Error(`Gemini 响应被安全策略拦截 (${blockReason})`);
     }
     onEvent({ type: "done" });
   }

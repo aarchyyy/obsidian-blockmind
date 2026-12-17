@@ -10,6 +10,7 @@ export interface LLMToolCallRequest {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  thoughtSignature?: string;
 }
 
 export interface LLMUsage {
@@ -32,6 +33,8 @@ export type LLMLoopMessage =
       role: "assistant";
       content: string;
       toolCalls?: LLMToolCallRequest[];
+      reasoningContent?: string;
+      providerBlocks?: unknown[];
     }
   | {
       role: "tool";
@@ -49,6 +52,7 @@ export interface LLMRequest {
   };
   messages: LLMLoopMessage[];
   tools?: LLMToolDefinition[];
+  toolChoice?: "auto" | "none";
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;

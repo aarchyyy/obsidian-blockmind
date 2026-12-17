@@ -1,5 +1,19 @@
 import { Platform, requestUrl } from "obsidian";
 
+export function isLocalhostBaseUrl(baseUrl: string): boolean {
+  try {
+    const parsed = new URL(baseUrl);
+    return (
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class HttpStatusError extends Error {
   constructor(
     public readonly status: number,
@@ -75,6 +89,7 @@ async function desktopNodeStreamPost(
       write: (data: string) => void;
       end: () => void;
       destroy: () => void;
+      setTimeout?: (ms: number, cb: () => void) => void;
     };
   };
 
@@ -87,6 +102,12 @@ async function desktopNodeStreamPost(
     }
 
     const reqHeaders: Record<string, string> = { ...headers };
+    const hasAcceptEnc = Object.keys(reqHeaders).some(
+      (k) => k.toLowerCase() === "accept-encoding"
+    );
+    if (!hasAcceptEnc) {
+      reqHeaders["Accept-Encoding"] = "identity";
+    }
     const hasContentLength = Object.keys(reqHeaders).some(
       (k) => k.toLowerCase() === "content-length"
     );
@@ -163,9 +184,19 @@ async function desktopNodeStreamPost(
             finishReject(err);
           }
         });
+        res.on("close", () => {
+          if (!settled) {
+            finishReject(new Error("Stream interrupted before completion"));
+          }
+        });
         res.on("error", (err) => finishReject(err));
       }
     );
+
+    req.setTimeout?.(120_000, () => {
+      req.destroy();
+      finishReject(new Error("Stream request timeout"));
+    });
 
     onAbort = () => {
       req.destroy();
@@ -206,6 +237,8 @@ export async function httpStreamPost(
     throw abortErr;
   }
 
+  let responseStarted = false;
+
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -213,6 +246,7 @@ export async function httpStreamPost(
       body,
       signal,
     });
+    responseStarted = true;
 
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
@@ -242,7 +276,7 @@ export async function httpStreamPost(
     if (fullText) onTextChunk(fullText);
     return;
   } catch (err) {
-    if (!isNetworkOrCorsError(err)) {
+    if (responseStarted || !isNetworkOrCorsError(err)) {
       throw err;
     }
 
@@ -258,13 +292,31 @@ export async function httpStreamPost(
       }
     }
 
-    const res = await requestUrl({
+    const reqPromise = requestUrl({
       url,
       method: "POST",
       headers,
       body,
       throw: false,
     });
+    const res = signal
+      ? await Promise.race([
+          reqPromise,
+          new Promise<never>((_, reject) => {
+            const onAbort = () => {
+              const abortErr = new Error("Aborted");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            };
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
+            signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        ])
+      : await reqPromise;
+
     if (signal?.aborted) {
       const abortErr = new Error("Aborted");
       abortErr.name = "AbortError";

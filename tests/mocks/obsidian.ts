@@ -196,5 +196,9 @@ export class Plugin {}
 export const MarkdownRenderer = {
   render: async () => {},
 };
+export const Keymap = {
+  isModEvent: (e?: MouseEvent | KeyboardEvent) =>
+    Boolean(e && (e.metaKey || e.ctrlKey)),
+};
 export const editorInfoField = {};
 export const editorLivePreviewField = {};

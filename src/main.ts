@@ -1,4 +1,11 @@
-import { MarkdownView, Notice, Plugin, TAbstractFile, TFile } from "obsidian";
+import {
+  MarkdownView,
+  Notice,
+  Plugin,
+  TAbstractFile,
+  TFile,
+  requestUrl,
+} from "obsidian";
 import { parseMarkdownBlocks, findBlockAtLine } from "./anchor/blockParser";
 import { ThreadManager } from "./core/threadManager";
 import { createBlockMindEditorExtension } from "./editor/livePreviewExtension";
@@ -8,6 +15,14 @@ import {
   isNotebookLeaf,
 } from "./editor/notebookExtension";
 import { createReadingViewProcessor } from "./editor/readingViewProcessor";
+import { DistillService } from "./knowledge/distillService";
+import {
+  EmbeddingFallbackPost,
+  QueryEmbeddingCache,
+  fetchEmbeddingVector,
+} from "./knowledge/embeddingClient";
+import { KnowledgeStore } from "./knowledge/knowledgeStore";
+import { mergeLearningProfile } from "./knowledge/profileResolver";
 import {
   ChatOrchestrator,
   isLocalhostBaseUrl,
@@ -29,8 +44,10 @@ import {
 import { BM25Index } from "./retrieval/bm25Index";
 import { SidecarStore } from "./storage/sidecarStore";
 import {
+  DEFAULT_LEARNING_PROFILE,
   DEFAULT_SETTINGS,
   PluginSettings,
+  ProjectLearningProfile,
   ProviderConfig,
 } from "./types/models";
 import { BlockMindSettingTab, BlockMindPluginHost } from "./ui/settingsTab";
@@ -49,10 +66,17 @@ export default class BlockMindPlugin
   bm25!: BM25Index;
   summaryCache!: SummaryCacheStore;
   summaryService!: SummaryService;
+  knowledgeStore!: KnowledgeStore;
+  distillService!: DistillService;
   contextAssembler!: ContextAssembler;
   orchestrator!: ChatOrchestrator;
   threadManager!: ThreadManager;
   notebookBridge!: NotebookViewBridge;
+  private queryEmbeddingCache = new QueryEmbeddingCache(32);
+
+  private fileChangeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private notifySettingsTimer: ReturnType<typeof setTimeout> | null = null;
+  private isBackfillingCommand = false;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -67,33 +91,77 @@ export default class BlockMindPlugin
     this.sidecarStore = new SidecarStore(this.app, () => this.settings);
     this.bm25 = new BM25Index();
     this.summaryCache = new SummaryCacheStore(this.app, pluginDir);
+    this.knowledgeStore = new KnowledgeStore(
+      this.app,
+      () => this.settings,
+      pluginDir
+    );
+
+    const resolveUsableSummaryTarget = () => {
+      try {
+        const primary = resolveProviderAndModel(this.settings, undefined, true);
+        if (
+          Boolean(primary.provider.apiKey.trim()) ||
+          isLocalhostBaseUrl(primary.provider.baseUrl)
+        ) {
+          return primary;
+        }
+      } catch {
+        // Fall back below
+      }
+      const fallback = resolveProviderAndModel(this.settings, undefined, false);
+      if (
+        Boolean(fallback.provider.apiKey.trim()) ||
+        isLocalhostBaseUrl(fallback.provider.baseUrl)
+      ) {
+        return fallback;
+      }
+      throw new Error("未配置可用的摘要或对话模型 Key");
+    };
+
+    const canCallSummaryModel = (): boolean => {
+      try {
+        resolveUsableSummaryTarget();
+        return true;
+      } catch {
+        return false;
+      }
+    };
 
     this.summaryService = new SummaryService(
       this.app,
       this.summaryCache,
       () => this.settings,
       async (sysPrompt, userPrompt, signal) => {
-        const { provider, model } = resolveProviderAndModel(
-          this.settings,
-          undefined,
-          true
-        );
+        const { provider, model } = resolveUsableSummaryTarget();
         return completeTextOnce(provider, model, sysPrompt, userPrompt, signal);
       },
-      () => {
-        try {
-          const { provider } = resolveProviderAndModel(
-            this.settings,
-            undefined,
-            true
-          );
-          return (
-            Boolean(provider.apiKey.trim()) ||
-            isLocalhostBaseUrl(provider.baseUrl)
-          );
-        } catch {
-          return false;
-        }
+      canCallSummaryModel
+    );
+
+    this.distillService = new DistillService(
+      this.app,
+      this.knowledgeStore,
+      () => this.settings,
+      async (sysPrompt, userPrompt, signal, maxTokens) => {
+        const { provider, model } = resolveUsableSummaryTarget();
+        return completeTextOnce(
+          provider,
+          model,
+          sysPrompt,
+          userPrompt,
+          signal,
+          maxTokens ?? 360
+        );
+      },
+      canCallSummaryModel,
+      async (text, profile, signal) => {
+        const vec = await this.embedQuery(text, profile, signal);
+        if (!vec || !profile.embedding) return null;
+        return {
+          modelKey: `${profile.embedding.providerId}::${profile.embedding.model}`,
+          vector: vec,
+        };
       }
     );
 
@@ -101,7 +169,9 @@ export default class BlockMindPlugin
       this.app,
       this.bm25,
       this.summaryService,
-      () => this.settings
+      () => this.settings,
+      this.knowledgeStore,
+      (text, profile, signal) => this.embedQuery(text, profile, signal)
     );
 
     this.orchestrator = new ChatOrchestrator(
@@ -109,14 +179,17 @@ export default class BlockMindPlugin
       this.contextAssembler,
       this.bm25,
       this.summaryCache,
-      () => this.settings
+      () => this.settings,
+      this.knowledgeStore
     );
 
     this.threadManager = new ThreadManager(
       this.app,
       this.sidecarStore,
       this.orchestrator,
-      () => this.settings
+      () => this.settings,
+      this.knowledgeStore,
+      this.distillService
     );
     this.threadManager.setOpenSidebarHandler(() => {
       void this.activateSidebarView();
@@ -129,7 +202,8 @@ export default class BlockMindPlugin
           leaf,
           this.threadManager,
           this.sidecarStore,
-          () => this.settings
+          () => this.settings,
+          this.knowledgeStore
         )
     );
 
@@ -170,27 +244,54 @@ export default class BlockMindPlugin
   }
 
   onunload(): void {
+    for (const timer of this.fileChangeTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.fileChangeTimers.clear();
+    if (this.notifySettingsTimer) {
+      clearTimeout(this.notifySettingsTimer);
+      this.notifySettingsTimer = null;
+    }
+    this.threadManager?.dispose();
     this.notebookBridge?.destroy();
+    this.distillService?.dispose();
     document.body.removeClass(
       "blockmind-id-subtle",
       "blockmind-id-hidden",
       "blockmind-id-visible"
     );
     void this.summaryCache?.flush();
+    void this.knowledgeStore?.flush();
   }
 
   private async initializeStores(): Promise<void> {
-    await Promise.all([this.sidecarStore.loadAll(), this.summaryCache.load()]);
+    await Promise.all([
+      this.sidecarStore.loadAll(),
+      this.summaryCache.load(),
+      this.knowledgeStore.loadAll(),
+    ]);
     await this.rebuildProjectIndex();
     this.registerVaultWatchers();
     this.threadManager.notifyExternalChange();
+  }
+
+  private scheduleFileChanged(file: TFile): void {
+    const prev = this.fileChangeTimers.get(file.path);
+    if (prev) clearTimeout(prev);
+    this.fileChangeTimers.set(
+      file.path,
+      setTimeout(() => {
+        this.fileChangeTimers.delete(file.path);
+        void this.handleFileChanged(file);
+      }, 350)
+    );
   }
 
   private registerVaultWatchers(): void {
     this.registerEvent(
       this.app.vault.on("create", (file) => {
         if (file instanceof TFile && isSupportedStudyFile(file)) {
-          void this.handleFileChanged(file);
+          this.scheduleFileChanged(file);
         }
       })
     );
@@ -198,7 +299,7 @@ export default class BlockMindPlugin
     this.registerEvent(
       this.app.vault.on("modify", (file) => {
         if (file instanceof TFile && isSupportedStudyFile(file)) {
-          void this.handleFileChanged(file);
+          this.scheduleFileChanged(file);
         }
       })
     );
@@ -206,6 +307,11 @@ export default class BlockMindPlugin
     this.registerEvent(
       this.app.vault.on("delete", (file) => {
         if (file instanceof TFile && isSupportedStudyFile(file)) {
+          const t = this.fileChangeTimers.get(file.path);
+          if (t) {
+            clearTimeout(t);
+            this.fileChangeTimers.delete(file.path);
+          }
           this.handleFileDeleted(file);
         }
       })
@@ -214,6 +320,11 @@ export default class BlockMindPlugin
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         if (file instanceof TFile && isSupportedStudyFile(file)) {
+          const t = this.fileChangeTimers.get(oldPath);
+          if (t) {
+            clearTimeout(t);
+            this.fileChangeTimers.delete(oldPath);
+          }
           void this.handleFileRenamed(file, oldPath);
         }
       })
@@ -221,6 +332,9 @@ export default class BlockMindPlugin
   }
 
   private async handleFileChanged(file: TFile): Promise<void> {
+    if (await this.knowledgeStore.reloadCardFile(file)) {
+      return;
+    }
     if (await this.sidecarStore.reloadSidecarFile(file)) {
       this.threadManager.notifyExternalChange();
       return;
@@ -241,6 +355,9 @@ export default class BlockMindPlugin
   }
 
   private handleFileDeleted(file: TAbstractFile): void {
+    if (this.knowledgeStore.handleCardDelete(file.path)) {
+      return;
+    }
     if (this.sidecarStore.handleSidecarDelete(file.path)) {
       this.threadManager.notifyExternalChange();
       return;
@@ -250,6 +367,10 @@ export default class BlockMindPlugin
   }
 
   private async handleFileRenamed(file: TFile, oldPath: string): Promise<void> {
+    if (await this.knowledgeStore.handleCardRename(oldPath, file.path)) {
+      this.threadManager.notifyExternalChange();
+      return;
+    }
     this.bm25.removeDocument(oldPath);
     const nextProject = resolveProjectForPath(file.path, this.settings);
     if (
@@ -270,14 +391,59 @@ export default class BlockMindPlugin
         file.path,
         nextProject.id
       );
+      await this.knowledgeStore.handleSourceRename(
+        oldPath,
+        file.path,
+        nextProject.id
+      );
       this.threadManager.notifyExternalChange(file.path);
     }
   }
 
   async reloadSidecarsAndIndex(): Promise<void> {
-    await this.sidecarStore.loadAll();
+    await Promise.all([
+      this.sidecarStore.loadAll(),
+      this.knowledgeStore.loadAll(),
+    ]);
     await this.rebuildProjectIndex();
     this.threadManager.notifyExternalChange();
+  }
+
+  async embedQuery(
+    text: string,
+    profile: ProjectLearningProfile,
+    signal?: AbortSignal
+  ): Promise<Float32Array | null> {
+    const emb = profile.embedding;
+    if (!emb?.enabled || !emb.model.trim()) return null;
+    const provider = this.settings.providers.find(
+      (p) => p.id === emb.providerId
+    );
+    if (!provider) return null;
+
+    const key = `${provider.id}::${emb.model}::${text.trim()}`;
+    const cached = this.queryEmbeddingCache.get(key);
+    if (cached) return cached;
+
+    const fallbackPost: EmbeddingFallbackPost = async (url, headers, body) => {
+      const res = await requestUrl({
+        url,
+        method: "POST",
+        headers,
+        body,
+        throw: false,
+      });
+      return { status: res.status, text: res.text || "" };
+    };
+
+    const vec = await fetchEmbeddingVector(provider, emb.model, text, {
+      signal,
+      fallbackPost,
+    });
+    if (vec) {
+      this.queryEmbeddingCache.set(key, vec);
+    }
+    return vec;
   }
 
   async rebuildProjectIndex(): Promise<void> {
@@ -319,9 +485,10 @@ export default class BlockMindPlugin
             new Notice("未识别到可挂载的段落或列表块。");
             return;
           }
-          const quote = mdView.editor.getSelection()?.trim();
+          const quote = mdView.editor.getSelection()?.trim() || "";
           this.threadManager.openEphemeralComposer(filePath, target, {
-            initialQuote: quote || undefined,
+            initialQuote:
+              quote && quote.length <= 1200 ? quote : quote.slice(0, 1200) || undefined,
           });
           return;
         }
@@ -353,9 +520,13 @@ export default class BlockMindPlugin
           const blocks = parseMarkdownBlocks(mdView.editor.getValue());
           const target = findBlockAtLine(blocks, mdView.editor.getCursor().line);
           if (!target) return;
-          const existing = target.blockId
-            ? this.sidecarStore.getThreadsForBlock(filePath, target.blockId)[0]
-            : undefined;
+          const candidates = target.blockId
+            ? this.sidecarStore.getThreadsForBlock(filePath, target.blockId)
+            : [];
+          const existing =
+            candidates.length > 0
+              ? this.threadManager.getActiveBranchForBlock(filePath, candidates)
+              : undefined;
           void this.threadManager.sendMessage({
             sourcePath: filePath,
             block: target,
@@ -372,12 +543,19 @@ export default class BlockMindPlugin
           if (!activeCell || isExcludedProjectPath(activeCell.filePath, this.settings)) {
             return;
           }
-          const existing = activeCell.block.blockId
+          const candidates = activeCell.block.blockId
             ? this.sidecarStore.getThreadsForBlock(
                 activeCell.filePath,
                 activeCell.block.blockId
-              )[0]
-            : undefined;
+              )
+            : [];
+          const existing =
+            candidates.length > 0
+              ? this.threadManager.getActiveBranchForBlock(
+                  activeCell.filePath,
+                  candidates
+                )
+              : undefined;
           void this.threadManager.sendMessage({
             sourcePath: activeCell.filePath,
             block: activeCell.block,
@@ -411,6 +589,44 @@ export default class BlockMindPlugin
       },
     });
 
+    this.addCommand({
+      id: "backfill-project-knowledge",
+      name: "批量蒸馏当前项目历史问答入知识库",
+      callback: async () => {
+        if (this.isBackfillingCommand) {
+          new Notice("正在批量蒸馏中，请稍候。");
+          return;
+        }
+        this.isBackfillingCommand = true;
+        const activePath = this.app.workspace.getActiveFile()?.path || "";
+        const project = resolveProjectForPath(activePath, this.settings);
+        const threads = this.sidecarStore
+          .getAllThreads()
+          .filter((t) => t.projectId === project.id);
+        const notice = new Notice("正在整理当前项目历史问答...", 0);
+        try {
+          const res = await this.distillService.backfillProjectThreads(
+            project,
+            threads,
+            (done, total) => {
+              notice.setMessage(`BlockMind 历史蒸馏 (${done}/${total})`);
+            }
+          );
+          notice.hide();
+          new Notice(
+            `历史蒸馏完成：新增/更新 ${res.createdOrUpdated} 张知识卡。`
+          );
+        } catch (err) {
+          notice.hide();
+          new Notice(
+            `批量蒸馏中断: ${err instanceof Error ? err.message : String(err)}`
+          );
+        } finally {
+          this.isBackfillingCommand = false;
+        }
+      },
+    });
+
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor, info) => {
         const filePath = info.file?.path;
@@ -423,9 +639,12 @@ export default class BlockMindPlugin
               const blocks = parseMarkdownBlocks(editor.getValue());
               const target = findBlockAtLine(blocks, editor.getCursor().line);
               if (!target) return;
-              const quote = editor.getSelection()?.trim();
+              const quote = editor.getSelection()?.trim() || "";
               this.threadManager.openEphemeralComposer(filePath, target, {
-                initialQuote: quote || undefined,
+                initialQuote:
+                  quote && quote.length <= 1200
+                    ? quote
+                    : quote.slice(0, 1200) || undefined,
               });
             });
         });
@@ -461,16 +680,24 @@ export default class BlockMindPlugin
         saved?.providers
       ),
       quickPrompts:
-        saved?.quickPrompts && saved.quickPrompts.length > 0
+        Array.isArray(saved?.quickPrompts) && saved.quickPrompts.length > 0
           ? saved.quickPrompts
           : DEFAULT_SETTINGS.quickPrompts.map((p) => ({ ...p })),
+      learningProfile: mergeLearningProfile(
+        DEFAULT_LEARNING_PROFILE,
+        saved?.learningProfile
+      ),
     };
   }
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
     this.applyBodyStyleClasses();
-    this.threadManager?.notifyExternalChange();
+    if (this.notifySettingsTimer) clearTimeout(this.notifySettingsTimer);
+    this.notifySettingsTimer = setTimeout(() => {
+      this.notifySettingsTimer = null;
+      this.threadManager?.notifyExternalChange();
+    }, 150);
   }
 
   private applyBodyStyleClasses(): void {

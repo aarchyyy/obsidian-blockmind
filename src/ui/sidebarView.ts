@@ -2,6 +2,8 @@ import { ItemView, MarkdownView, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import { resolveThreadsForDocument } from "../anchor/blockAnchorEngine";
 import { ThreadManager } from "../core/threadManager";
 import { findActiveCellBlockInLeaf, isNotebookLeaf } from "../editor/notebookExtension";
+import { RELATION_LABELS } from "../knowledge/hybridRetriever";
+import { KnowledgeStore } from "../knowledge/knowledgeStore";
 import { resolveProjectForPath } from "../memory/projectResolver";
 import {
   isNotebookPath,
@@ -10,16 +12,18 @@ import {
 } from "../notebook/notebookParser";
 import { SidecarStore } from "../storage/sidecarStore";
 import type {
+  KnowledgeCard,
   MasteryStatus,
   ParsedBlock,
   PluginSettings,
   ThreadDocument,
 } from "../types/models";
+import { KnowledgeCardEditModal } from "./modals";
 import { ThreadCardView } from "./threadCardComponent";
 
 export const VIEW_TYPE_BLOCKMIND_SIDEBAR = "blockmind-sidebar";
 
-type SidebarTab = "pinned" | "outline" | "search";
+type SidebarTab = "pinned" | "outline" | "knowledge" | "search";
 
 const MASTERY_LABELS: Record<MasteryStatus, string> = {
   unassessed: "未评估",
@@ -42,6 +46,15 @@ export class BlockMindSidebarView extends ItemView {
   private filterStarredOnly = false;
   private filterCurrentNoteOnly = false;
   private filterProjectId = "all";
+  private knowledgeQuery = "";
+  private knowledgeMastery: MasteryStatus | "all" = "all";
+  private knowledgeConceptFilter = "";
+  private knowledgeProjectId = "";
+  private knowledgeSearchTimer: ReturnType<typeof setTimeout> | null = null;
+  private deleteArmedCardId: string | null = null;
+  private deleteArmTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshKnowledgeListFn: (() => void) | null = null;
+  private lastActiveFilePath = "";
   private pinnedCardView: ThreadCardView | null = null;
   private pinnedThreadIdSnapshot: string | null = null;
   private renderSeq = 0;
@@ -51,7 +64,8 @@ export class BlockMindSidebarView extends ItemView {
     leaf: WorkspaceLeaf,
     private threadManager: ThreadManager,
     private sidecarStore: SidecarStore,
-    private getSettings: () => PluginSettings
+    private getSettings: () => PluginSettings,
+    private knowledgeStore?: KnowledgeStore
   ) {
     super(leaf);
   }
@@ -69,6 +83,21 @@ export class BlockMindSidebarView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    const intent = this.threadManager.consumePendingSidebarIntent();
+    if (intent.tab) {
+      this.activeTab = intent.tab;
+    }
+    if (intent.cardId) {
+      const card = this.knowledgeStore?.getCard(intent.cardId);
+      if (card) {
+        this.knowledgeProjectId = card.projectId;
+        this.knowledgeQuery = card.coreQuestion.slice(0, 24);
+        this.knowledgeMastery = "all";
+        this.knowledgeConceptFilter = "";
+      }
+    }
+    this.lastActiveFilePath = this.app.workspace.getActiveFile()?.path || "";
+
     this.unsubs.push(
       this.threadManager.on("threads-changed", () => {
         if (
@@ -81,11 +110,30 @@ export class BlockMindSidebarView extends ItemView {
         void this.render();
       }),
       this.threadManager.on("ui-state-changed", (payload) => {
-        if (
-          payload?.threadId &&
-          this.threadManager.pinnedThreadId === payload.threadId
-        ) {
+        if (payload?.sidebarTab === "knowledge") {
+          this.activeTab = "knowledge";
+          this.threadManager.consumePendingSidebarIntent();
+          if (typeof payload?.cardId === "string" && payload.cardId) {
+            const card = this.knowledgeStore?.getCard(payload.cardId);
+            if (card) {
+              this.knowledgeProjectId = card.projectId;
+              this.knowledgeQuery = card.coreQuestion.slice(0, 24);
+              this.knowledgeMastery = "all";
+              this.knowledgeConceptFilter = "";
+            }
+          }
+          void this.render();
+          return;
+        }
+        if (payload?.sidebarAction === "pin") {
           this.activeTab = "pinned";
+          this.threadManager.consumePendingSidebarIntent();
+          void this.render();
+          return;
+        }
+        if (payload?.sidebarAction === "unpin") {
+          void this.render();
+          return;
         }
         if (
           this.activeTab === "pinned" &&
@@ -94,13 +142,32 @@ export class BlockMindSidebarView extends ItemView {
         ) {
           return;
         }
-        void this.render();
+        if (this.activeTab === "pinned") {
+          void this.render();
+        }
+      }),
+      this.threadManager.on("knowledge-changed", () => {
+        if (this.activeTab === "knowledge") {
+          if (this.refreshKnowledgeListFn) {
+            this.refreshKnowledgeListFn();
+          } else {
+            void this.render();
+          }
+        }
       })
     );
 
     this.registerEvent(
-      this.app.workspace.on("active-leaf-change", () => {
-        if (this.activeTab === "outline" || this.filterCurrentNoteOnly) {
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        if (!leaf || leaf === this.leaf || leaf.view === this) return;
+        const activePath = this.app.workspace.getActiveFile()?.path || "";
+        if (activePath === this.lastActiveFilePath) return;
+        this.lastActiveFilePath = activePath;
+        if (
+          this.activeTab === "outline" ||
+          this.activeTab === "knowledge" ||
+          this.filterCurrentNoteOnly
+        ) {
           void this.render();
         }
       })
@@ -110,6 +177,16 @@ export class BlockMindSidebarView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    ++this.renderSeq;
+    if (this.knowledgeSearchTimer) {
+      clearTimeout(this.knowledgeSearchTimer);
+      this.knowledgeSearchTimer = null;
+    }
+    if (this.deleteArmTimer) {
+      clearTimeout(this.deleteArmTimer);
+      this.deleteArmTimer = null;
+    }
+    this.refreshKnowledgeListFn = null;
     for (const u of this.unsubs) u();
     this.unsubs = [];
     this.disposePinnedCard();
@@ -130,6 +207,7 @@ export class BlockMindSidebarView extends ItemView {
 
   async render(): Promise<void> {
     const seq = ++this.renderSeq;
+    this.refreshKnowledgeListFn = null;
     this.disposePinnedCard();
     const container = this.contentEl;
     container.empty();
@@ -140,6 +218,7 @@ export class BlockMindSidebarView extends ItemView {
     const tabs: Array<{ id: SidebarTab; label: string }> = [
       { id: "pinned", label: "当前对话" },
       { id: "outline", label: "本篇问答" },
+      { id: "knowledge", label: "知识库" },
       { id: "search", label: "全局复习" },
     ];
     for (const tab of tabs) {
@@ -162,6 +241,8 @@ export class BlockMindSidebarView extends ItemView {
       await this.renderPinnedTab(body, seq);
     } else if (this.activeTab === "outline") {
       await this.renderOutlineTab(body, seq);
+    } else if (this.activeTab === "knowledge") {
+      this.renderKnowledgeTab(body);
     } else {
       this.renderSearchTab(body);
     }
@@ -190,7 +271,7 @@ export class BlockMindSidebarView extends ItemView {
 
     const topMeta = container.createDiv({ cls: "blockmind-pinned-meta" });
     const jumpLink = topMeta.createEl("button", {
-      text: `📍 ${thread.sourcePath} (跳回原段)`,
+      text: `定位 · ${thread.sourcePath}`,
       cls: "blockmind-mini-btn",
     });
     jumpLink.onclick = () =>
@@ -410,7 +491,7 @@ export class BlockMindSidebarView extends ItemView {
     if (orphaned.length > 0) {
       const orphanBox = container.createDiv({ cls: "blockmind-orphan-box" });
       orphanBox.createEl("h4", {
-        text: `⚠️ 孤儿对话保护区 (${orphaned.length})`,
+        text: `孤儿对话保护区 (${orphaned.length})`,
       });
       orphanBox.createEl("p", {
         text: "以下对话的原段落已被删改或丢失锚点，可点击重绑到当前编辑器光标所在段落：",
@@ -466,13 +547,27 @@ export class BlockMindSidebarView extends ItemView {
             return;
           }
 
-          const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-          if (!view || view.file?.path !== activeFile.path || !view.editor) {
-            new Notice("请先将光标定位到目标笔记段落后再点击重绑。");
+          let targetView: MarkdownView | null = null;
+          this.app.workspace.iterateAllLeaves((l) => {
+            if (targetView) return;
+            if (
+              l.view instanceof MarkdownView &&
+              l.view.file?.path === activeFile.path &&
+              l.view.editor
+            ) {
+              targetView = l.view;
+            }
+          });
+          if (!targetView) {
+            new Notice("请先打开目标笔记并将其光标定位到目标段落后再点击重绑。");
             return;
           }
-          const cursorLine = view.editor.getCursor().line;
-          const blocks = parseDocumentBlocks(activeFile.path, view.editor.getValue());
+          const editorView = targetView as MarkdownView;
+          const cursorLine = editorView.editor.getCursor().line;
+          const blocks = parseDocumentBlocks(
+            activeFile.path,
+            editorView.editor.getValue()
+          );
           const target = blocks.find(
             (b) => cursorLine >= b.startLine && cursorLine <= b.anchorLine
           );
@@ -488,6 +583,340 @@ export class BlockMindSidebarView extends ItemView {
         };
       }
     }
+  }
+
+  private renderKnowledgeTab(container: HTMLElement): void {
+    if (!this.knowledgeStore) {
+      container.createDiv({
+        text: "知识库尚未初始化。",
+        cls: "blockmind-sidebar-empty",
+      });
+      return;
+    }
+
+    const settings = this.getSettings();
+    const activePath = this.app.workspace.getActiveFile()?.path || "";
+    const activeProject = activePath
+      ? resolveProjectForPath(activePath, settings)
+      : null;
+
+    const projectOptions = new Map<string, string>();
+    if (activeProject && !activePath.startsWith(settings.threadFolder)) {
+      projectOptions.set(activeProject.id, activeProject.name);
+    }
+    for (const card of this.knowledgeStore.getAllCards()) {
+      if (!projectOptions.has(card.projectId)) {
+        const projName = card.sourcePath
+          ? resolveProjectForPath(card.sourcePath, settings).name
+          : card.projectId;
+        projectOptions.set(card.projectId, projName || card.projectId);
+      }
+    }
+
+    if (
+      this.knowledgeProjectId !== "all" &&
+      (!this.knowledgeProjectId || !projectOptions.has(this.knowledgeProjectId))
+    ) {
+      if (activeProject && projectOptions.has(activeProject.id)) {
+        this.knowledgeProjectId = activeProject.id;
+      } else {
+        this.knowledgeProjectId =
+          projectOptions.keys().next().value || "all";
+      }
+    }
+
+    const selectedProjectId = this.knowledgeProjectId || "all";
+    const getScopedCards = () =>
+      selectedProjectId === "all"
+        ? this.knowledgeStore!.getAllCards()
+        : this.knowledgeStore!.getCardsForProject(selectedProjectId);
+
+    const projectCards = getScopedCards();
+    const weakCount = projectCards.filter(
+      (c) => c.mastery === "learning" || c.mastery === "shaky"
+    ).length;
+
+    const topBar = container.createDiv({ cls: "blockmind-outline-toolbar" });
+    const summarySpan = topBar.createSpan({
+      text: `${
+        selectedProjectId === "all"
+          ? "全部项目"
+          : projectOptions.get(selectedProjectId) || selectedProjectId
+      } · ${projectCards.length} 张卡片 · ${weakCount} 项待巩固`,
+      cls: "blockmind-muted",
+    });
+
+    const filterBox = container.createDiv({ cls: "blockmind-search-filters" });
+    const searchInput = filterBox.createEl("input", {
+      type: "search",
+      placeholder: "搜索核心问题、结论、概念或代码符号...",
+      cls: "blockmind-search-input",
+    });
+    searchInput.value = this.knowledgeQuery;
+
+    const row2 = filterBox.createDiv({ cls: "blockmind-search-row" });
+    const projectSelect = row2.createEl("select", { cls: "blockmind-select" });
+    const allProjOpt = projectSelect.createEl("option", {
+      value: "all",
+      text: "全部项目",
+    });
+    if (selectedProjectId === "all") allProjOpt.selected = true;
+    for (const [pid, pname] of projectOptions.entries()) {
+      const opt = projectSelect.createEl("option", { value: pid, text: pname });
+      if (selectedProjectId === pid) opt.selected = true;
+    }
+
+    const masterySelect = row2.createEl("select", { cls: "blockmind-select" });
+    const allM = masterySelect.createEl("option", {
+      value: "all",
+      text: "全部掌握度",
+    });
+    if (this.knowledgeMastery === "all") allM.selected = true;
+    (Object.keys(MASTERY_LABELS) as MasteryStatus[]).forEach((status) => {
+      const opt = masterySelect.createEl("option", {
+        value: status,
+        text: MASTERY_LABELS[status],
+      });
+      if (this.knowledgeMastery === status) opt.selected = true;
+    });
+
+    const clearConceptBtn = row2.createEl("button", {
+      text: this.knowledgeConceptFilter
+        ? `概念: ${this.knowledgeConceptFilter} ×`
+        : "按概念过滤",
+      cls: this.knowledgeConceptFilter
+        ? "blockmind-mini-btn is-active"
+        : "blockmind-mini-btn",
+    });
+    clearConceptBtn.disabled = !this.knowledgeConceptFilter;
+
+    const listHost = container.createDiv({ cls: "blockmind-search-results" });
+
+    const renderList = () => {
+      listHost.empty();
+      const scopedCards =
+        this.knowledgeProjectId === "all" || !this.knowledgeProjectId
+          ? this.knowledgeStore!.getAllCards()
+          : this.knowledgeStore!.getCardsForProject(this.knowledgeProjectId);
+      const scopedWeak = scopedCards.filter(
+        (c) => c.mastery === "learning" || c.mastery === "shaky"
+      ).length;
+      const scopeName =
+        this.knowledgeProjectId === "all" || !this.knowledgeProjectId
+          ? "全部项目"
+          : projectOptions.get(this.knowledgeProjectId) ||
+            this.knowledgeProjectId;
+      summarySpan.setText(
+        `${scopeName} · ${scopedCards.length} 张卡片 · ${scopedWeak} 项待巩固`
+      );
+
+      let items: KnowledgeCard[];
+      const q = this.knowledgeQuery.trim();
+      if (q || this.knowledgeConceptFilter) {
+        if (this.knowledgeProjectId === "all" || !this.knowledgeProjectId) {
+          const seen = new Map<string, { score: number; card: KnowledgeCard }>();
+          for (const pid of projectOptions.keys()) {
+            for (const r of this.knowledgeStore!.searchHybrid({
+              projectId: pid,
+              query: q || this.knowledgeConceptFilter,
+              topK: 40,
+              minScore: 0,
+              weakCardBoost: 1.0,
+              conceptFilter: this.knowledgeConceptFilter || undefined,
+              masteryFilter: this.knowledgeMastery,
+            })) {
+              const prev = seen.get(r.card.cardId);
+              if (!prev || r.score > prev.score) {
+                seen.set(r.card.cardId, { score: r.score, card: r.card });
+              }
+            }
+          }
+          items = Array.from(seen.values())
+            .sort((a, b) => b.score - a.score)
+            .map((x) => x.card);
+        } else {
+          const recalled = this.knowledgeStore!.searchHybrid({
+            projectId: this.knowledgeProjectId,
+            query: q || this.knowledgeConceptFilter,
+            topK: 40,
+            minScore: 0,
+            weakCardBoost: 1.0,
+            conceptFilter: this.knowledgeConceptFilter || undefined,
+            masteryFilter: this.knowledgeMastery,
+          });
+          items = recalled.map((r) => r.card);
+        }
+      } else {
+        items = scopedCards.filter(
+          (c) =>
+            this.knowledgeMastery === "all" ||
+            c.mastery === this.knowledgeMastery
+        );
+      }
+
+      if (items.length === 0) {
+        listHost.createDiv({
+          text:
+            scopedCards.length === 0
+              ? "暂无蒸馏知识卡。在段落提问后会自动提炼入库，或在插件设置中批量蒸馏历史对话。"
+              : "当前筛选条件下没有匹配的知识卡。",
+          cls: "blockmind-sidebar-empty",
+        });
+        return;
+      }
+
+      const cardById = new Map(
+        this.knowledgeStore!.getAllCards().map((c) => [c.cardId, c])
+      );
+
+      for (const card of items.slice(0, 60)) {
+        const cardEl = listHost.createDiv({ cls: "blockmind-knowledge-card" });
+
+        const top = cardEl.createDiv({ cls: "blockmind-outline-item-top" });
+        top.createSpan({
+          text: card.coreQuestion,
+          cls: "blockmind-outline-heading",
+        });
+        top.createSpan({
+          text: MASTERY_LABELS[card.mastery],
+          cls: `blockmind-mastery-badge is-${card.mastery}`,
+        });
+
+        cardEl.createDiv({
+          text: card.conciseAnswer,
+          cls: "blockmind-knowledge-answer",
+        });
+
+        if (card.concepts.length > 0) {
+          const tagsRow = cardEl.createDiv({ cls: "blockmind-concept-row" });
+          for (const concept of card.concepts.slice(0, 6)) {
+            const tag = tagsRow.createEl("button", {
+              text: concept,
+              cls:
+                this.knowledgeConceptFilter === concept
+                  ? "blockmind-concept-tag is-active"
+                  : "blockmind-concept-tag",
+            });
+            tag.onclick = () => {
+              this.knowledgeConceptFilter =
+                this.knowledgeConceptFilter === concept ? "" : concept;
+              clearConceptBtn.setText(
+                this.knowledgeConceptFilter
+                  ? `概念: ${this.knowledgeConceptFilter} ×`
+                  : "按概念点选过滤"
+              );
+              clearConceptBtn.toggleClass(
+                "is-active",
+                Boolean(this.knowledgeConceptFilter)
+              );
+              clearConceptBtn.disabled = !this.knowledgeConceptFilter;
+              renderList();
+            };
+          }
+        }
+
+        if (card.links.length > 0) {
+          const linksBox = cardEl.createDiv({ cls: "blockmind-link-row" });
+          for (const link of card.links.slice(0, 3)) {
+            const target = cardById.get(link.targetCardId);
+            if (!target) continue;
+            const linkBtn = linksBox.createEl("button", {
+              text: `${RELATION_LABELS[link.relation]}: ${target.coreQuestion.slice(0, 22)}`,
+              cls: "blockmind-tiny-btn",
+              attr: { title: link.reason || target.coreQuestion },
+            });
+            linkBtn.onclick = () => {
+              this.knowledgeQuery = target.coreQuestion.slice(0, 24);
+              this.knowledgeMastery = "all";
+              this.knowledgeConceptFilter = "";
+              masterySelect.value = "all";
+              clearConceptBtn.setText("按概念过滤");
+              clearConceptBtn.removeClass("is-active");
+              clearConceptBtn.disabled = true;
+              searchInput.value = this.knowledgeQuery;
+              renderList();
+            };
+          }
+        }
+
+        const actions = cardEl.createDiv({ cls: "blockmind-knowledge-actions" });
+        if (card.sourcePath && card.blockId) {
+          const locBtn = actions.createEl("button", {
+            text: "定位原段",
+            cls: "blockmind-tiny-btn",
+          });
+          locBtn.onclick = () =>
+            void this.threadManager.jumpToBlock(
+              card.sourcePath!,
+              card.blockId!,
+              card.threadId
+            );
+        }
+
+        const editBtn = actions.createEl("button", {
+          text: "编辑",
+          cls: "blockmind-tiny-btn",
+        });
+        editBtn.onclick = () => {
+          new KnowledgeCardEditModal(this.app, card, async (updated) => {
+            await this.threadManager.updateKnowledgeCard(updated);
+          }).open();
+        };
+
+        const armed = this.deleteArmedCardId === card.cardId;
+        const delBtn = actions.createEl("button", {
+          text: armed ? "确认删除?" : "删除",
+          cls: armed ? "blockmind-tiny-btn is-danger" : "blockmind-tiny-btn",
+        });
+        delBtn.onclick = () => {
+          if (this.deleteArmedCardId === card.cardId) {
+            this.deleteArmedCardId = null;
+            if (this.deleteArmTimer) {
+              clearTimeout(this.deleteArmTimer);
+              this.deleteArmTimer = null;
+            }
+            void this.threadManager.deleteKnowledgeCard(card.cardId);
+          } else {
+            this.deleteArmedCardId = card.cardId;
+            if (this.deleteArmTimer) clearTimeout(this.deleteArmTimer);
+            this.deleteArmTimer = setTimeout(() => {
+              this.deleteArmTimer = null;
+              this.deleteArmedCardId = null;
+              renderList();
+            }, 3000);
+            renderList();
+          }
+        };
+      }
+    };
+
+    this.refreshKnowledgeListFn = renderList;
+
+    searchInput.oninput = () => {
+      this.knowledgeQuery = searchInput.value;
+      if (this.knowledgeSearchTimer) clearTimeout(this.knowledgeSearchTimer);
+      this.knowledgeSearchTimer = setTimeout(() => {
+        this.knowledgeSearchTimer = null;
+        renderList();
+      }, 120);
+    };
+    projectSelect.onchange = () => {
+      this.knowledgeProjectId = projectSelect.value;
+      renderList();
+    };
+    masterySelect.onchange = () => {
+      this.knowledgeMastery = masterySelect.value as MasteryStatus | "all";
+      renderList();
+    };
+    clearConceptBtn.onclick = () => {
+      this.knowledgeConceptFilter = "";
+      clearConceptBtn.setText("按概念过滤");
+      clearConceptBtn.removeClass("is-active");
+      clearConceptBtn.disabled = true;
+      renderList();
+    };
+
+    renderList();
   }
 
   private renderSearchTab(container: HTMLElement): void {
@@ -551,21 +980,21 @@ export class BlockMindSidebarView extends ItemView {
 
     const togglesRow = filterBox.createDiv({ cls: "blockmind-search-toggles" });
     const starToggle = togglesRow.createEl("button", {
-      text: this.filterStarredOnly ? "★ 仅星标 ✓" : "☆ 仅看星标",
+      text: this.filterStarredOnly ? "★ 仅星标" : "☆ 仅看星标",
       cls: this.filterStarredOnly
         ? "blockmind-mini-btn is-active"
         : "blockmind-mini-btn",
     });
     starToggle.onclick = () => {
       this.filterStarredOnly = !this.filterStarredOnly;
-      starToggle.setText(this.filterStarredOnly ? "★ 仅星标 ✓" : "☆ 仅看星标");
+      starToggle.setText(this.filterStarredOnly ? "★ 仅星标" : "☆ 仅看星标");
       starToggle.toggleClass("is-active", this.filterStarredOnly);
       renderResults();
     };
 
     if (activeFile) {
       const noteToggle = togglesRow.createEl("button", {
-        text: this.filterCurrentNoteOnly ? "仅当前笔记 ✓" : "限定当前笔记",
+        text: this.filterCurrentNoteOnly ? "仅当前笔记" : "限定当前笔记",
         cls: this.filterCurrentNoteOnly
           ? "blockmind-mini-btn is-active"
           : "blockmind-mini-btn",
@@ -573,7 +1002,7 @@ export class BlockMindSidebarView extends ItemView {
       noteToggle.onclick = () => {
         this.filterCurrentNoteOnly = !this.filterCurrentNoteOnly;
         noteToggle.setText(
-          this.filterCurrentNoteOnly ? "仅当前笔记 ✓" : "限定当前笔记"
+          this.filterCurrentNoteOnly ? "仅当前笔记" : "限定当前笔记"
         );
         noteToggle.toggleClass("is-active", this.filterCurrentNoteOnly);
         renderResults();

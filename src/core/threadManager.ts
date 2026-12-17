@@ -1,4 +1,4 @@
-import { App, MarkdownView, Notice, TFile } from "obsidian";
+import { App, MarkdownView, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import {
   distillToNote,
   ensureBlockAnchor,
@@ -6,6 +6,8 @@ import {
 } from "../anchor/blockAnchorEngine";
 import { parseMarkdownBlocks } from "../anchor/blockParser";
 import { ChatOrchestrator, MasteryCheckAction } from "../llm/orchestrator";
+import { DistillService } from "../knowledge/distillService";
+import { KnowledgeStore } from "../knowledge/knowledgeStore";
 import {
   appendProjectMemoryEntry,
   resolveProjectForPath,
@@ -13,10 +15,12 @@ import {
 import {
   isNotebookPath,
   parseDocumentBlocks,
+  sanitizeCellAnchorId,
 } from "../notebook/notebookParser";
 import { SidecarStore } from "../storage/sidecarStore";
 import type {
   ForkSource,
+  KnowledgeCard,
   MasteryStatus,
   MemoryMode,
   ParsedBlock,
@@ -31,7 +35,8 @@ import { generateMessageId, generateThreadId } from "../utils/id";
 export type ThreadManagerEvent =
   | "threads-changed"
   | "stream-updated"
-  | "ui-state-changed";
+  | "ui-state-changed"
+  | "knowledge-changed";
 
 export interface EphemeralComposerState {
   nonce: number;
@@ -77,14 +82,25 @@ export class ThreadManager {
   private ephemeralNonce = 0;
   public ephemeralComposer: EphemeralComposerState | null = null;
   public pinnedThreadId: string | null = null;
+  public pendingSidebarTab: "pinned" | "knowledge" | null = null;
+  public pendingKnowledgeCardId: string | null = null;
+  public readonly pendingQuotesByThread = new Map<string, string>();
   private openSidebarHandler?: () => void;
 
   constructor(
     private app: App,
     private sidecarStore: SidecarStore,
     private orchestrator: ChatOrchestrator,
-    private getSettings: () => PluginSettings
-  ) {}
+    private getSettings: () => PluginSettings,
+    private knowledgeStore?: KnowledgeStore,
+    private distillService?: DistillService
+  ) {
+    if (this.knowledgeStore) {
+      this.knowledgeStore.onChange((projectId) => {
+        this.emit("knowledge-changed", { projectId });
+      });
+    }
+  }
 
   on(
     event: ThreadManagerEvent,
@@ -178,9 +194,49 @@ export class ThreadManager {
     this.pinnedThreadId = threadId;
     if (threadId) {
       this.expandedThreads.add(threadId);
+      this.pendingSidebarTab = "pinned";
       this.openSidebarHandler?.();
+    } else if (this.pendingSidebarTab === "pinned") {
+      this.pendingSidebarTab = null;
     }
-    this.emit("ui-state-changed", { threadId });
+    this.emit("ui-state-changed", {
+      threadId,
+      sidebarAction: threadId ? "pin" : "unpin",
+    });
+  }
+
+  openKnowledgeTab(cardId?: string): void {
+    this.pendingSidebarTab = "knowledge";
+    this.pendingKnowledgeCardId = cardId ?? null;
+    this.openSidebarHandler?.();
+    this.emit("ui-state-changed", {
+      sidebarAction: "knowledge",
+      sidebarTab: "knowledge",
+      cardId,
+    });
+  }
+
+  consumePendingSidebarIntent(): {
+    tab: "pinned" | "knowledge" | null;
+    cardId: string | null;
+  } {
+    const intent = {
+      tab: this.pendingSidebarTab,
+      cardId: this.pendingKnowledgeCardId,
+    };
+    this.pendingSidebarTab = null;
+    this.pendingKnowledgeCardId = null;
+    return intent;
+  }
+
+  dispose(): void {
+    for (const active of this.activeStreams.values()) {
+      active.abortController.abort();
+    }
+    this.activeStreams.clear();
+    this.inFlightLocks.clear();
+    this.pendingQuotesByThread.clear();
+    this.listeners.clear();
   }
 
   /**
@@ -195,15 +251,35 @@ export class ThreadManager {
       forkParent?: EphemeralComposerState["forkParent"];
     }
   ): void {
-    const existingThreads = block.blockId
+    let existingThreads = block.blockId
       ? this.sidecarStore.getThreadsForBlock(sourcePath, block.blockId)
       : [];
+
+    // Also detect fingerprint-recovered threads when block has no ^id yet
+    if (existingThreads.length === 0 && !opts?.forkParent) {
+      const allSource = this.sidecarStore.getThreadsForSource(sourcePath);
+      if (allSource.length > 0) {
+        const { attached } = resolveThreadsForDocument("", allSource, sourcePath, [
+          block,
+        ]);
+        const matched = attached.find((a) => a.block.startLine === block.startLine);
+        if (matched) {
+          existingThreads = matched.threads;
+        }
+      }
+    }
 
     if (existingThreads.length > 0 && !opts?.forkParent) {
       const active =
         this.getActiveBranchForBlock(sourcePath, existingThreads) ??
         existingThreads[0];
       this.expandedThreads.add(active.threadId);
+      if (opts?.initialQuote?.trim()) {
+        this.pendingQuotesByThread.set(
+          active.threadId,
+          opts.initialQuote.trim()
+        );
+      }
       this.ephemeralComposer = null;
       this.emit("ui-state-changed", { sourcePath, threadId: active.threadId });
       return;
@@ -257,7 +333,8 @@ export class ThreadManager {
       params.existingThreadId ||
       `${params.sourcePath}::${getEphemeralBlockKey(params.block)}`;
     if (this.inFlightLocks.has(lockKey)) {
-      return this.sidecarStore.getThread(lockKey) ?? null;
+      new Notice("当前对话正在生成中，请稍候。");
+      return null;
     }
 
     const settings = this.getSettings();
@@ -351,7 +428,7 @@ export class ThreadManager {
 
       const displayUserText =
         params.masteryAction === "quiz" && !params.userText.trim()
-          ? "🎯 请针对这段内容出题考考我，检验是否真正掌握。"
+          ? "请针对这段内容出题考考我，检验是否真正掌握。"
           : params.userText.trim();
 
       const userMsg: ThreadMessage = {
@@ -423,6 +500,10 @@ export class ThreadManager {
     this.inFlightLocks.add(threadId);
     try {
       this.lastErrorByThread.delete(threadId);
+      this.emit("ui-state-changed", {
+        sourcePath: thread.sourcePath,
+        threadId,
+      });
       const historyBeforeUser = thread.messages.slice(0, -1);
       const raw = await this.app.vault.cachedRead(file);
       const blocks = parseDocumentBlocks(thread.sourcePath, raw);
@@ -511,6 +592,10 @@ export class ThreadManager {
       toolTraces: [],
     };
     this.activeStreams.set(thread.threadId, streamState);
+    this.emit("ui-state-changed", {
+      sourcePath: thread.sourcePath,
+      threadId: thread.threadId,
+    });
     this.emit("stream-updated", { threadId: thread.threadId });
 
     try {
@@ -573,6 +658,16 @@ export class ThreadManager {
 
       this.lastErrorByThread.delete(thread.threadId);
       await this.sidecarStore.saveThread(thread);
+      if (result.suggestedMastery) {
+        void this.knowledgeStore?.syncMasteryForThread(
+          thread.threadId,
+          result.suggestedMastery
+        );
+      }
+      this.distillService?.scheduleDistillThread(
+        thread,
+        result.provenance.bridgedCards
+      );
       return thread;
     } catch (err) {
       const isAbort =
@@ -669,10 +764,58 @@ export class ThreadManager {
     if (!thread) return;
     thread.mastery = mastery;
     await this.sidecarStore.saveThread(thread);
+    await this.knowledgeStore?.syncMasteryForThread(threadId, mastery);
     this.emit("threads-changed", {
       sourcePath: thread.sourcePath,
       threadId,
     });
+  }
+
+  async setBridgeEnabled(threadId: string, enabled: boolean): Promise<void> {
+    const thread = this.sidecarStore.getThread(threadId);
+    if (!thread) return;
+    thread.bridgeEnabled = enabled;
+    await this.sidecarStore.saveThread(thread);
+    this.emit("threads-changed", {
+      sourcePath: thread.sourcePath,
+      threadId,
+    });
+  }
+
+  async distillThreadNow(threadId: string): Promise<KnowledgeCard | null> {
+    const thread = this.sidecarStore.getThread(threadId);
+    if (!thread || !this.distillService) return null;
+    const card = await this.distillService.distillThreadNow(thread, {
+      allowExtractiveFallback: true,
+      force: true,
+    });
+    if (card) {
+      new Notice("已更新该段落的知识蒸馏卡。");
+    } else {
+      new Notice("当前对话内容不足，暂未生成知识卡。");
+    }
+    return card;
+  }
+
+  async updateKnowledgeCard(card: KnowledgeCard): Promise<void> {
+    if (!this.knowledgeStore) return;
+    await this.knowledgeStore.saveCard(card);
+    if (card.threadId) {
+      const thread = this.sidecarStore.getThread(card.threadId);
+      if (thread && thread.mastery !== card.mastery) {
+        thread.mastery = card.mastery;
+        await this.sidecarStore.saveThread(thread);
+        this.emit("threads-changed", {
+          sourcePath: thread.sourcePath,
+          threadId: thread.threadId,
+        });
+      }
+    }
+  }
+
+  async deleteKnowledgeCard(cardId: string): Promise<void> {
+    if (!this.knowledgeStore) return;
+    await this.knowledgeStore.deleteCard(cardId);
   }
 
   async toggleThreadStar(threadId: string): Promise<void> {
@@ -754,8 +897,10 @@ export class ThreadManager {
     const thread = this.sidecarStore.getThread(threadId);
     if (!thread) return;
     this.stopStreaming(threadId);
+    this.distillService?.cancelThread?.(threadId);
     this.lastErrorByThread.delete(threadId);
     this.expandedThreads.delete(threadId);
+    this.pendingQuotesByThread.delete(threadId);
     if (this.pinnedThreadId === threadId) {
       this.pinnedThreadId = null;
     }
@@ -815,6 +960,15 @@ export class ThreadManager {
     thread.blockHash = anchored.block.contentHash;
     thread.blockFingerprint = anchored.block.fingerprint;
     await this.sidecarStore.saveThread(thread);
+    const linkedCard = this.knowledgeStore?.getCardByThreadId(threadId);
+    if (linkedCard) {
+      await this.knowledgeStore!.saveCard({
+        ...linkedCard,
+        sourcePath: file.path,
+        blockId: anchored.blockId,
+        headingPath: anchored.block.headingPath.slice(),
+      });
+    }
     this.expandedThreads.add(thread.threadId);
     this.emit("threads-changed", { sourcePath: file.path, threadId });
     new Notice("已成功将孤儿对话重新锚定到目标段落。");
@@ -850,17 +1004,49 @@ export class ThreadManager {
       return;
     }
 
-    const leaf = this.app.workspace.getLeaf(false);
-    await leaf.openFile(file);
+    // Prefer an already open study leaf for this file; avoid hijacking the right sidebar
+    let leaf: WorkspaceLeaf | null = null;
+    this.app.workspace.iterateAllLeaves((l) => {
+      if (leaf) return;
+      if (l.view?.getViewType?.() === "blockmind-sidebar") return;
+      const lf = (l.view as { file?: unknown })?.file;
+      if (lf instanceof TFile && lf.path === file.path) {
+        leaf = l;
+      }
+    });
+    if (!leaf) {
+      const activeLeaf = this.app.workspace.getLeaf(false);
+      if (activeLeaf?.view?.getViewType?.() === "blockmind-sidebar") {
+        leaf = this.app.workspace.getLeaf("tab");
+      } else {
+        leaf = activeLeaf;
+      }
+    }
 
     const content = await this.app.vault.cachedRead(file);
     const threads = this.sidecarStore.getThreadsForSource(sourcePath);
-    const { attached } = resolveThreadsForDocument(content, threads, sourcePath);
+    const { blocks, attached } = resolveThreadsForDocument(
+      content,
+      threads,
+      sourcePath
+    );
     const targetAnchor = attached.find((a) =>
       a.threads.some((t) =>
         threadId ? t.threadId === threadId : t.blockId === blockId
       )
     );
+    const targetBlock =
+      targetAnchor?.block || blocks.find((b) => b.blockId === blockId);
+
+    const line = targetBlock ? targetBlock.startLine : 0;
+    if (isNotebookPath(sourcePath)) {
+      await leaf.openFile(file);
+    } else {
+      await leaf.openFile(file, {
+        eState: targetBlock ? { line } : undefined,
+      });
+    }
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
 
     if (threadId) {
       this.activeBranchByBlock.set(`${sourcePath}::${blockId}`, threadId);
@@ -868,32 +1054,42 @@ export class ThreadManager {
       this.emit("ui-state-changed", { sourcePath, threadId });
     }
 
-    if (isNotebookPath(sourcePath) && targetAnchor) {
-      const targetCellId = blockId.startsWith("cell-")
-        ? blockId.slice(5)
-        : blockId;
-      const scrollToCell = () => {
-        const container = leaf.view.containerEl;
+    if (isNotebookPath(sourcePath)) {
+      const scrollToCell = (attempt = 0) => {
+        const container = leaf?.view?.containerEl;
+        if (!container) return;
         const cells = Array.from(
           container.querySelectorAll(".ipynb-cell")
         ) as HTMLElement[];
+        if (cells.length === 0 && attempt < 18) {
+          setTimeout(() => scrollToCell(attempt + 1), 80);
+          return;
+        }
         const targetEl =
-          cells.find((c) => c.dataset.cellId === targetCellId) ||
-          cells[targetAnchor.block.startLine];
+          cells.find((c) => {
+            const rawCid = c.dataset.cellId;
+            return rawCid ? sanitizeCellAnchorId(rawCid) === blockId : false;
+          }) || (targetBlock ? cells[targetBlock.startLine] : undefined);
         targetEl?.scrollIntoView({ behavior: "smooth", block: "center" });
       };
-      setTimeout(scrollToCell, 90);
+      setTimeout(() => scrollToCell(0), 60);
       return;
     }
 
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (view && targetAnchor && view.editor) {
-      const line = targetAnchor.block.startLine;
-      view.editor.setCursor({ line, ch: 0 });
-      view.editor.scrollIntoView(
-        { from: { line, ch: 0 }, to: { line: targetAnchor.block.anchorLine, ch: 0 } },
-        true
-      );
+    if (leaf.view instanceof MarkdownView && targetBlock) {
+      const view = leaf.view;
+      if (view.getMode?.() === "preview") {
+        view.previewMode?.applyScroll?.(targetBlock.startLine);
+      } else if (view.editor) {
+        view.editor.setCursor({ line: targetBlock.startLine, ch: 0 });
+        view.editor.scrollIntoView(
+          {
+            from: { line: targetBlock.startLine, ch: 0 },
+            to: { line: targetBlock.anchorLine, ch: 0 },
+          },
+          true
+        );
+      }
     }
   }
 }

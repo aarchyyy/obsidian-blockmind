@@ -157,18 +157,22 @@ export function parseNotebookBlocks(rawJson: string): ParsedBlock[] {
 
     let cleanText = rawSource;
     let blockType: ParsedBlock["type"] = "paragraph";
+    // Compute identity/fingerprint strictly from cell source (excluding volatile execution outputs)
+    const sourceForIdentity =
+      cell.cell_type === "code" ? `\`\`\`python\n${rawSource}\n\`\`\`` : rawSource;
+    const fingerprint = normalizeForFingerprint(sourceForIdentity);
+    const contentHash = shortHash(fingerprint || rawSource, 16);
+
     if (cell.cell_type === "code") {
       blockType = "code";
       const outText = extractNotebookTextOutputs(cell.outputs, 500);
       cleanText = outText
-        ? `\`\`\`python\n${rawSource}\n\`\`\`\n[输出]\n${outText}`
+        ? `\`\`\`python\n${rawSource}\n\`\`\`\n> 输出:\n> ${outText.replace(/\n/g, "\n> ")}`
         : `\`\`\`python\n${rawSource}\n\`\`\``;
     } else if (HEADING_LINE_RE.test(rawSource.split(/\r?\n/)[0] || "")) {
       blockType = "heading";
     }
 
-    const fingerprint = normalizeForFingerprint(cleanText);
-    const contentHash = shortHash(fingerprint || cleanText, 16);
     const blockId = cell.id
       ? sanitizeCellAnchorId(String(cell.id))
       : `cell-idx-${idx}-${shortHash(fingerprint || String(idx), 6)}`;

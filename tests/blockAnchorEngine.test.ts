@@ -116,14 +116,14 @@ describe("BlockAnchorEngine", () => {
       "核心原因是 BANK 冲突消除。",
       "sub-bullet"
     );
-    expect(bullet).toBe("  - 💡 **AI 沉淀**：核心原因是 BANK 冲突消除。");
+    expect(bullet).toBe("  - **AI 沉淀**：核心原因是 BANK 冲突消除。");
 
     const callout = formatDistilledNoteBlock(
       anchored.block,
       "第一行\n第二行",
       "callout"
     );
-    expect(callout).toContain("> [!note]- 💡 AI 学习沉淀");
+    expect(callout).toContain("> [!note]- AI 学习沉淀");
     expect(callout).toContain("> 第一行");
   });
 });

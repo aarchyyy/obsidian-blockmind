@@ -7,6 +7,7 @@ const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
 const LIST_ITEM_RE = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/;
 const FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
 const MATH_FENCE_RE = /^\s*\$\$\s*$/;
+const SINGLE_LINE_MATH_RE = /^\s*\$\$.+\$\$\s*$/;
 const TABLE_SEP_RE =
   /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
 const BLOCKQUOTE_RE = /^\s*>/;
@@ -115,6 +116,7 @@ function isBlockStarter(lines: string[], idx: number): boolean {
   if (HEADING_RE.test(line)) return true;
   if (FENCE_OPEN_RE.test(line)) return true;
   if (MATH_FENCE_RE.test(line)) return true;
+  if (SINGLE_LINE_MATH_RE.test(line)) return true;
   if (LIST_ITEM_RE.test(line)) return true;
   if (BLOCKQUOTE_RE.test(line)) return true;
   if (HR_RE.test(line)) return true;
@@ -234,7 +236,21 @@ export function parseMarkdownBlocks(content: string): ParsedBlock[] {
       continue;
     }
 
-    // 2.5 Multi-line Display Math Block ($$ ... $$)
+    // 2.5 Display Math Block ($$ ... $$ single-line or multi-line)
+    if (SINGLE_LINE_MATH_RE.test(line)) {
+      const trailing = consumeTrailingStandaloneBlockId(lines, i);
+      pushBlock(
+        "math",
+        i,
+        i,
+        trailing.anchorLine,
+        [line],
+        trailing.blockId
+      );
+      i = trailing.anchorLine + 1;
+      continue;
+    }
+
     if (MATH_FENCE_RE.test(line)) {
       const startLine = i;
       let endLine = lines.length - 1;
@@ -426,10 +442,15 @@ export function computeAnchorInsertion(
     ((block.type === "callout" || block.type === "blockquote") &&
       /^\s*>\s*(?:`{3,}|~{3,}|\$\$)\s*$/.test(targetLine))
   ) {
+    const nextLine = lines[block.endLine + 1];
+    const needsBlankBefore = block.type === "table";
+    const needsBlankAfter = nextLine !== undefined && nextLine.trim() !== "";
+    const prefix = needsBlankBefore ? "\n\n" : "\n";
+    const suffix = needsBlankAfter ? "\n" : "";
     return {
       line: block.endLine,
       ch: targetLine.length,
-      insertText: `\n^${blockId}`,
+      insertText: `${prefix}^${blockId}${suffix}`,
     };
   }
 
@@ -460,7 +481,14 @@ export function applyAnchorInsertionToContent(
     ((block.type === "callout" || block.type === "blockquote") &&
       /^\s*>\s*(?:`{3,}|~{3,}|\$\$)\s*$/.test(endLineText))
   ) {
-    lines.splice(block.endLine + 1, 0, `^${blockId}`);
+    const nextLine = lines[block.endLine + 1];
+    const needsBlankAfter = nextLine !== undefined && nextLine.trim() !== "";
+    const toInsert =
+      block.type === "table" ? ["", `^${blockId}`] : [`^${blockId}`];
+    if (needsBlankAfter) {
+      toInsert.push("");
+    }
+    lines.splice(block.endLine + 1, 0, ...toInsert);
   } else {
     lines[block.endLine] = `${endLineText.replace(/\s+$/, "")} ^${blockId}`;
   }

@@ -11,12 +11,16 @@ import type {
   ToolCallTrace,
 } from "../types/models";
 import { ContextAssembler } from "../memory/contextAssembler";
+import { KnowledgeStore } from "../knowledge/knowledgeStore";
 import { resolveProjectForPath } from "../memory/projectResolver";
 import { SummaryCacheStore } from "../memory/summaryCache";
 import { BM25Index } from "../retrieval/bm25Index";
 import { completeTextOnce, getProviderAdapter } from "./providers";
 import type { LLMLoopMessage, LLMToolCallRequest } from "./providers/types";
 import { PROJECT_TOOL_DEFINITIONS, executeProjectTool } from "./tools";
+import { isLocalhostBaseUrl } from "./transport";
+
+export { isLocalhostBaseUrl };
 
 export type MasteryCheckAction = "quiz" | "evaluate";
 
@@ -64,12 +68,6 @@ export function parseMasterySuggestion(rawText: string): {
   return { cleanedText, suggestedMastery: status };
 }
 
-export function isLocalhostBaseUrl(url: string): boolean {
-  return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(
-    url.trim()
-  );
-}
-
 export function validateProviderCredentials(provider: ProviderConfig): void {
   if (!provider.apiKey.trim() && !isLocalhostBaseUrl(provider.baseUrl)) {
     throw new Error(
@@ -99,13 +97,13 @@ export function resolveProviderAndModel(
     }
   }
 
-  const provider =
-    settings.providers.find((p) => p.id === providerId) ||
-    settings.providers[0];
+  const matchedProvider = settings.providers.find((p) => p.id === providerId);
+  const provider = matchedProvider || settings.providers[0];
   if (!provider) {
     throw new Error("未配置任何 AI 模型提供商，请先在插件设置中添加 Provider。");
   }
-  const resolvedModel = model || provider.models[0] || "";
+  const resolvedModel =
+    (matchedProvider ? model : provider.models[0]) || provider.models[0] || "";
   if (!resolvedModel) {
     throw new Error(`Provider "${provider.name}" 未配置可用模型名称。`);
   }
@@ -126,7 +124,8 @@ export class ChatOrchestrator {
     private contextAssembler: ContextAssembler,
     private bm25: BM25Index,
     private summaryCache: SummaryCacheStore,
-    private getSettings: () => PluginSettings
+    private getSettings: () => PluginSettings,
+    private knowledgeStore?: KnowledgeStore
   ) {}
 
   preflightCheck(modelOverrideKey?: string): void {
@@ -175,6 +174,7 @@ export class ChatOrchestrator {
       targetBlock: input.targetBlock,
       existingThread: input.existingThread,
       userQuestion: effectivePrompt,
+      retrievalQuery: input.userQuestion,
       selectedQuote: input.selectedQuote,
       explicitReferences: input.explicitReferences,
       memoryModeOverride: input.memoryModeOverride,
@@ -189,8 +189,17 @@ export class ChatOrchestrator {
         content: "已定位到当前段落上下文，正在结合项目记忆为你解答。",
       },
       ...assembled.forkSuffix.historyMessages,
-      { role: "user", content: assembled.forkSuffix.userMessage },
     ];
+    if (assembled.forkSuffix.turnContextMessage) {
+      rawLoopMessages.push({
+        role: "user",
+        content: assembled.forkSuffix.turnContextMessage,
+      });
+    }
+    rawLoopMessages.push({
+      role: "user",
+      content: assembled.forkSuffix.userMessage,
+    });
 
     // Collapse any accidental consecutive same-role messages (e.g. unanswered prior user error)
     const loopMessages: LLMLoopMessage[] = [];
@@ -204,11 +213,37 @@ export class ChatOrchestrator {
     }
 
     const useTools = settings.enableTools && provider.supportsTools;
+    const hasKnowledgeCards =
+      Boolean(this.knowledgeStore) &&
+      this.knowledgeStore!.getCardsForProject(project.id).length > 0 &&
+      input.existingThread?.bridgeEnabled !== false;
+    const isSectionOnly = assembled.provenance.effectiveMode === "section";
+    const activeTools = useTools
+      ? PROJECT_TOOL_DEFINITIONS.filter((t) => {
+          if (
+            isSectionOnly &&
+            (t.name === "list_project_files" ||
+              t.name === "search_project_notes" ||
+              t.name === "read_note_section")
+          ) {
+            return false;
+          }
+          if (
+            !hasKnowledgeCards &&
+            (t.name === "recall_prior_qa" || t.name === "trace_concept_chain")
+          ) {
+            return false;
+          }
+          return true;
+        })
+      : [];
+
     const maxRounds = Math.max(1, Math.min(8, settings.maxToolRounds || 4));
 
     let finalContent = "";
     let finalReasoning = "";
     const allToolTraces: ToolCallTrace[] = [];
+    const seenToolCallIds = new Set<string>();
     const toolSourcesSet = new Set<string>();
 
     let totalPromptTokens = 0;
@@ -223,10 +258,15 @@ export class ChatOrchestrator {
         throw abortErr;
       }
 
-      const allowToolsThisRound = useTools && round < maxRounds;
+      const allowToolsThisRound = activeTools.length > 0 && round < maxRounds;
+      const includeToolsSchema = activeTools.length > 0;
       let roundText = "";
       let roundReasoning = "";
       const roundToolCalls: LLMToolCallRequest[] = [];
+      let roundPromptTokens = 0;
+      let roundCompletionTokens = 0;
+      let roundCacheReadTokens = 0;
+      let roundCacheCreationTokens = 0;
 
       await adapter.streamChat(
         {
@@ -234,7 +274,9 @@ export class ChatOrchestrator {
           model,
           stablePrefix: assembled.stablePrefix,
           messages: loopMessages,
-          tools: allowToolsThisRound ? PROJECT_TOOL_DEFINITIONS : undefined,
+          tools: includeToolsSchema ? activeTools : undefined,
+          toolChoice:
+            includeToolsSchema && !allowToolsThisRound ? "none" : undefined,
           signal: input.signal,
         },
         (ev) => {
@@ -251,23 +293,42 @@ export class ChatOrchestrator {
                 : roundReasoning
             );
           } else if (ev.type === "tool-call") {
-            roundToolCalls.push(ev.toolCall);
+            let uniqueId = ev.toolCall.id || `tc_${round}_${roundToolCalls.length}`;
+            while (seenToolCallIds.has(uniqueId)) {
+              uniqueId = `${uniqueId}_r${round}`;
+            }
+            seenToolCallIds.add(uniqueId);
+            roundToolCalls.push({ ...ev.toolCall, id: uniqueId });
           } else if (ev.type === "usage") {
             if (typeof ev.usage.promptTokens === "number") {
-              totalPromptTokens += ev.usage.promptTokens;
+              roundPromptTokens = Math.max(roundPromptTokens, ev.usage.promptTokens);
             }
             if (typeof ev.usage.completionTokens === "number") {
-              totalCompletionTokens += ev.usage.completionTokens;
+              roundCompletionTokens = Math.max(
+                roundCompletionTokens,
+                ev.usage.completionTokens
+              );
             }
             if (typeof ev.usage.cacheReadTokens === "number") {
-              totalCacheReadTokens += ev.usage.cacheReadTokens;
+              roundCacheReadTokens = Math.max(
+                roundCacheReadTokens,
+                ev.usage.cacheReadTokens
+              );
             }
             if (typeof ev.usage.cacheCreationTokens === "number") {
-              totalCacheCreationTokens += ev.usage.cacheCreationTokens;
+              roundCacheCreationTokens = Math.max(
+                roundCacheCreationTokens,
+                ev.usage.cacheCreationTokens
+              );
             }
           }
         }
       );
+
+      totalPromptTokens += roundPromptTokens;
+      totalCompletionTokens += roundCompletionTokens;
+      totalCacheReadTokens += roundCacheReadTokens;
+      totalCacheCreationTokens += roundCacheCreationTokens;
 
       if (roundReasoning) {
         finalReasoning = finalReasoning
@@ -291,6 +352,7 @@ export class ChatOrchestrator {
       loopMessages.push({
         role: "assistant",
         content: roundText,
+        reasoningContent: roundReasoning || undefined,
         toolCalls: roundToolCalls,
       });
 
@@ -301,6 +363,7 @@ export class ChatOrchestrator {
           summaryCache: this.summaryCache,
           project,
           settings,
+          knowledgeStore: this.knowledgeStore,
         });
         for (const src of execResult.sourcePaths) {
           toolSourcesSet.add(src);
@@ -310,7 +373,7 @@ export class ChatOrchestrator {
           name: tc.name,
           args: tc.arguments,
           summary: execResult.summary,
-          rawResult: execResult.rawResult,
+          pruned: true,
         });
         loopMessages.push({
           role: "tool",
@@ -366,9 +429,19 @@ export class ChatOrchestrator {
     validateProviderCredentials(provider);
 
     const cutoffIdx = Math.max(0, thread.messages.length - 4);
-    const targetMsgs = thread.messages.slice(0, cutoffIdx);
+    const prevUpToIdx = thread.rollingSummary?.upToMessageId
+      ? thread.messages.findIndex(
+          (m) => m.id === thread.rollingSummary?.upToMessageId
+        )
+      : -1;
+    const incrementalStart = prevUpToIdx >= 0 ? prevUpToIdx + 1 : 0;
+    const targetMsgs = thread.messages.slice(incrementalStart, cutoffIdx);
     if (targetMsgs.length === 0) {
-      throw new Error("当前对话轮数较少，无需压缩。");
+      throw new Error(
+        prevUpToIdx >= 0
+          ? "已处于最新压缩状态，无需重复压缩。"
+          : "当前对话轮数较少，无需压缩。"
+      );
     }
 
     const transcript = targetMsgs
@@ -386,7 +459,7 @@ export class ChatOrchestrator {
       provider,
       model,
       "你是技术学习对话压缩助手。请将以下围绕同一笔记段落的讨论浓缩成 180-300 字的结构化要点（保留关键公式、结论、已澄清的误区与未决疑问），供后续轮次延续使用。",
-      `${prevSummary}锚定段落: ${thread.blockExcerpt}\n\n待压缩对话:\n${transcript}`,
+      `${prevSummary}锚定段落: ${thread.blockExcerpt}\n\n新增待合并对话:\n${transcript}`,
       signal
     );
 

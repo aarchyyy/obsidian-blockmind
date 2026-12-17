@@ -34,11 +34,13 @@ export function buildAnthropicPayload(
     if (msg.role === "user") {
       rawTurns.push({
         role: "user",
-        content: [{ type: "text", text: msg.content }],
+        content: [{ type: "text", text: msg.content || " " }],
       });
     } else if (msg.role === "assistant") {
       const blocks: unknown[] = [];
-      if (msg.content) {
+      if (msg.providerBlocks && msg.providerBlocks.length > 0) {
+        blocks.push(...msg.providerBlocks);
+      } else if (msg.content) {
         blocks.push({ type: "text", text: msg.content });
       }
       if (msg.toolCalls) {
@@ -61,7 +63,7 @@ export function buildAnthropicPayload(
           {
             type: "tool_result",
             tool_use_id: msg.toolCallId,
-            content: msg.content,
+            content: msg.content || "(empty)",
           },
         ],
       });
@@ -69,14 +71,26 @@ export function buildAnthropicPayload(
   }
 
   // Merge consecutive messages of the same role per Anthropic API requirement
-  const mergedMessages: Array<{ role: "user" | "assistant"; content: unknown[] }> =
-    [];
+  const mergedMessages: Array<{
+    role: "user" | "assistant";
+    content: Array<Record<string, unknown>>;
+  }> = [];
   for (const turn of rawTurns) {
     const last = mergedMessages[mergedMessages.length - 1];
+    const items = turn.content as Array<Record<string, unknown>>;
     if (last && last.role === turn.role) {
-      last.content.push(...turn.content);
+      last.content.push(...items);
     } else {
-      mergedMessages.push({ role: turn.role, content: [...turn.content] });
+      mergedMessages.push({ role: turn.role, content: [...items] });
+    }
+  }
+
+  // Add incremental history/tool-result cache breakpoint just before the final user message
+  if (request.provider.supportsPromptCache && mergedMessages.length >= 3) {
+    const preLast = mergedMessages[mergedMessages.length - 2];
+    const lastBlock = preLast?.content?.[preLast.content.length - 1];
+    if (lastBlock && typeof lastBlock === "object") {
+      lastBlock.cache_control = { type: "ephemeral" };
     }
   }
 
@@ -111,6 +125,9 @@ export function buildAnthropicPayload(
       }
       return toolDef;
     });
+    if (request.toolChoice === "none") {
+      payload.tool_choice = { type: "none" };
+    }
   }
 
   return payload;

@@ -1,4 +1,5 @@
 import { App, TFile, TFolder } from "obsidian";
+import { KNOWLEDGE_SUBFOLDER } from "../knowledge/cardFormat";
 import type {
   BlockType,
   ContextProvenance,
@@ -58,6 +59,9 @@ export function serializeThreadToMarkdown(thread: ThreadDocument): string {
 
   if (thread.modelOverride) {
     fm.push(`model_override: ${yamlString(thread.modelOverride)}`);
+  }
+  if (typeof thread.bridgeEnabled === "boolean") {
+    fm.push(`bridge_enabled: ${thread.bridgeEnabled ? "true" : "false"}`);
   }
   if (thread.forkSource) {
     fm.push(`fork_source: ${JSON.stringify(thread.forkSource)}`);
@@ -431,6 +435,10 @@ export function parseThreadFromMarkdown(raw: string): ThreadDocument | null {
     blockFingerprint: String(meta.block_fingerprint || ""),
     memoryMode: (meta.memory_mode as MemoryMode) || "auto",
     modelOverride: meta.model_override ? String(meta.model_override) : undefined,
+    bridgeEnabled:
+      typeof meta.bridge_enabled === "boolean"
+        ? meta.bridge_enabled
+        : undefined,
     mastery: (meta.mastery as MasteryStatus) || "unassessed",
     starred: Boolean(meta.starred),
     forkSource: meta.fork_source as ForkSource | undefined,
@@ -532,9 +540,13 @@ export class SidecarStore {
 
     const settings = this.getSettings();
     const threadRoot = normalizeVaultPath(settings.threadFolder) || "_ai_threads";
+    const knowledgePrefix = `${threadRoot}/${KNOWLEDGE_SUBFOLDER}/`;
     const files = this.app.vault.getMarkdownFiles();
 
     for (const file of files) {
+      if (file.path.startsWith(knowledgePrefix)) {
+        continue;
+      }
       if (
         file.path === threadRoot ||
         file.path.startsWith(`${threadRoot}/`)
@@ -711,6 +723,10 @@ export class SidecarStore {
   async reloadSidecarFile(file: TFile): Promise<boolean> {
     const settings = this.getSettings();
     const threadRoot = normalizeVaultPath(settings.threadFolder) || "_ai_threads";
+    const knowledgePrefix = `${threadRoot}/${KNOWLEDGE_SUBFOLDER}/`;
+    if (file.path.startsWith(knowledgePrefix)) {
+      return false;
+    }
     if (
       file.path !== threadRoot &&
       !file.path.startsWith(`${threadRoot}/`)

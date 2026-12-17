@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 
 const args = process.argv.slice(2);
 const useCopy = args.includes("--copy");
@@ -17,7 +18,7 @@ if (!fs.existsSync(resolvedVault)) {
   process.exit(1);
 }
 
-const rootDir = process.cwd();
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const files = ["main.js", "manifest.json", "styles.css"];
 
 for (const file of files) {

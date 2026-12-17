@@ -17,6 +17,22 @@ export type SummaryLlmRunner = (
   signal?: AbortSignal
 ) => Promise<string>;
 
+export type SummaryLlmMode = "auto" | "force" | "never";
+
+const ANCHOR_ID_SUFFIX_RE = /\s*\^ai-[a-z0-9]{6,12}(?=\s*$)/gm;
+
+function stripAnchorsForHash(text: string): string {
+  return text.replace(ANCHOR_ID_SUFFIX_RE, "");
+}
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === "object" &&
+      (err as { name?: string }).name === "AbortError"
+  );
+}
+
 export interface TopSectionSlice {
   heading: string;
   startLine: number;
@@ -54,7 +70,7 @@ export function splitTopSections(content: string): TopSectionSlice[] {
       startLine: currentStart,
       endLine,
       text,
-      hash: sha256HexSync(text),
+      hash: sha256HexSync(stripAnchorsForHash(text)),
     });
   };
 
@@ -89,7 +105,14 @@ export function splitTopSections(content: string): TopSectionSlice[] {
  * keyed by SHA-256 content hashes with bounded concurrency and deterministic fallbacks.
  */
 export class SummaryService {
-  private inFlight = new Map<string, Promise<string>>();
+  private inFlight = new Map<
+    string,
+    Promise<{ summary: string; sections: CachedSectionSummary[] }>
+  >();
+  private skeletonPreviewCache = new Map<
+    string,
+    { mtime: number; size: number; preview: string }
+  >();
 
   constructor(
     private app: App,
@@ -99,21 +122,38 @@ export class SummaryService {
     private canCallSummaryLlm?: () => boolean
   ) {}
 
-  private isLazyLlmAllowed(forceLlm: boolean): boolean {
+  private resolveLlmMode(opts: {
+    llmMode?: SummaryLlmMode;
+    allowLlm?: boolean;
+  }): SummaryLlmMode {
+    if (opts.llmMode) return opts.llmMode;
+    if (opts.allowLlm === true) return "force";
+    if (opts.allowLlm === false) return "never";
+    return "auto";
+  }
+
+  private isLlmAllowed(mode: SummaryLlmMode): boolean {
+    if (mode === "never") return false;
     if (this.canCallSummaryLlm && !this.canCallSummaryLlm()) {
       return false;
     }
-    if (forceLlm) return true;
+    if (mode === "force") return true;
     return this.getSettings().summaryPolicy === "lazy";
   }
 
   async getNoteSummary(
     file: TFile,
-    opts: { allowLlm?: boolean; signal?: AbortSignal } = {}
+    opts: {
+      llmMode?: SummaryLlmMode;
+      allowLlm?: boolean;
+      skipSectionSummaries?: boolean;
+      maxSectionEndLine?: number;
+      signal?: AbortSignal;
+    } = {}
   ): Promise<{ summary: string; sections: CachedSectionSummary[] }> {
     const rawContent = await this.app.vault.cachedRead(file);
     const content = toReadableStudyContent(file.path, rawContent);
-    const hash = sha256HexSync(content);
+    const hash = sha256HexSync(stripAnchorsForHash(content));
     const cached = this.cache.getNote(file.path);
 
     if (cached && cached.hash === hash) {
@@ -121,7 +161,8 @@ export class SummaryService {
     }
 
     const slices = splitTopSections(content);
-    const shouldCallLlm = this.isLazyLlmAllowed(Boolean(opts.allowLlm));
+    const mode = this.resolveLlmMode(opts);
+    const shouldCallLlm = this.isLlmAllowed(mode);
 
     if (!shouldCallLlm) {
       return {
@@ -136,18 +177,16 @@ export class SummaryService {
       };
     }
 
-    const flightKey = `note:${file.path}:${hash}`;
+    const flightKey = `note:${file.path}:${hash}:${opts.skipSectionSummaries ? "nos" : "sec"}`;
     const existingFlight = this.inFlight.get(flightKey);
     if (existingFlight) {
-      const summary = await existingFlight;
-      const latest = this.cache.getNote(file.path);
-      return {
-        summary,
-        sections: latest?.sections ?? [],
-      };
+      return existingFlight;
     }
 
-    const work = (async () => {
+    const work = (async (): Promise<{
+      summary: string;
+      sections: CachedSectionSummary[];
+    }> => {
       try {
         const cachedSectionsByHash = new Map<string, CachedSectionSummary>();
         if (cached) {
@@ -157,9 +196,17 @@ export class SummaryService {
         }
 
         const sectionSummaries: CachedSectionSummary[] = [];
-        // Generate section summaries only for substantial documents (> 3500 chars)
-        if (content.length > 3500 && slices.length > 1) {
+        let allSectionLlmOk = true;
+        // Generate section summaries only for substantial documents (> 3500 chars) unless skipped
+        if (
+          !opts.skipSectionSummaries &&
+          content.length > 3500 &&
+          slices.length > 1
+        ) {
           for (const slice of slices) {
+            if (opts.signal?.aborted) {
+              throw new DOMException("Aborted", "AbortError");
+            }
             const reuse = cachedSectionsByHash.get(slice.hash);
             if (reuse) {
               sectionSummaries.push({
@@ -169,7 +216,10 @@ export class SummaryService {
               });
               continue;
             }
-            if (slice.text.length < 350) {
+            const beyondMaxLine =
+              typeof opts.maxSectionEndLine === "number" &&
+              slice.endLine >= opts.maxSectionEndLine;
+            if (slice.text.length < 350 || beyondMaxLine) {
               sectionSummaries.push({
                 heading: slice.heading,
                 startLine: slice.startLine,
@@ -185,14 +235,18 @@ export class SummaryService {
                 `笔记: ${file.path}\n章节: ${slice.heading}\n\n${slice.text.slice(0, 6000)}`,
                 opts.signal
               );
+              const trimmed = secSum.trim();
+              if (!trimmed) allSectionLlmOk = false;
               sectionSummaries.push({
                 heading: slice.heading,
                 startLine: slice.startLine,
                 endLine: slice.endLine,
                 hash: slice.hash,
-                summary: secSum.trim() || extractFallbackPreview(slice.text, 200),
+                summary: trimmed || extractFallbackPreview(slice.text, 200),
               });
-            } catch {
+            } catch (err) {
+              if (isAbortError(err) || opts.signal?.aborted) throw err;
+              allSectionLlmOk = false;
               sectionSummaries.push({
                 heading: slice.heading,
                 startLine: slice.startLine,
@@ -221,7 +275,8 @@ export class SummaryService {
                 .join("\n\n")
             : content.slice(0, 6500);
 
-        let noteSummary: string;
+        let noteSummary = "";
+        let noteLlmOk = false;
         try {
           noteSummary = (
             await this.runSummaryLlm(
@@ -230,34 +285,41 @@ export class SummaryService {
               opts.signal
             )
           ).trim();
-        } catch {
-          noteSummary = extractFallbackPreview(content, 280);
+          noteLlmOk = noteSummary.length > 0;
+        } catch (err) {
+          if (isAbortError(err) || opts.signal?.aborted) throw err;
+          noteSummary = "";
+          noteLlmOk = false;
         }
 
-        if (!noteSummary) {
-          noteSummary = extractFallbackPreview(content, 280);
-        }
+        const finalSummary = noteSummary || extractFallbackPreview(content, 280);
 
-        this.cache.setNote(file.path, {
-          hash,
-          summary: noteSummary,
-          keyTerms: [],
+        // Only cache when full note summary succeeded without error/partial abort
+        if (
+          noteLlmOk &&
+          allSectionLlmOk &&
+          !opts.skipSectionSummaries &&
+          typeof opts.maxSectionEndLine !== "number"
+        ) {
+          this.cache.setNote(file.path, {
+            hash,
+            summary: finalSummary,
+            keyTerms: [],
+            sections: sectionSummaries,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        return {
+          summary: finalSummary,
           sections: sectionSummaries,
-          updatedAt: new Date().toISOString(),
-        });
-        return noteSummary;
+        };
       } finally {
         this.inFlight.delete(flightKey);
       }
     })();
 
     this.inFlight.set(flightKey, work);
-    const summary = await work;
-    const latest = this.cache.getNote(file.path);
-    return {
-      summary,
-      sections: latest?.sections ?? [],
-    };
+    return work;
   }
 
   /**
@@ -267,7 +329,7 @@ export class SummaryService {
     folderPath: string,
     projectFiles: TFile[],
     excludePath: string,
-    opts: { allowLlm?: boolean; signal?: AbortSignal } = {}
+    opts: { llmMode?: SummaryLlmMode; allowLlm?: boolean; signal?: AbortSignal } = {}
   ): Promise<string> {
     const peers = projectFiles
       .filter(
@@ -277,6 +339,8 @@ export class SummaryService {
 
     if (peers.length === 0) return "";
 
+    const mode = this.resolveLlmMode(opts);
+    const llmAllowed = this.isLlmAllowed(mode);
     const lines: string[] = [];
     // Limit synchronous lazy LLM calls per stage prompt to 4 peers to protect latency/cost
     const maxLlmPeers = 4;
@@ -288,13 +352,12 @@ export class SummaryService {
         lines.push(`- ${peer.path}: ${cached.summary}`);
         continue;
       }
-      const allowPeerLlm =
-        this.isLazyLlmAllowed(Boolean(opts.allowLlm)) &&
-        llmCallsUsed < maxLlmPeers;
-      if (allowPeerLlm) llmCallsUsed++;
+      const canCallForPeer = llmAllowed && llmCallsUsed < maxLlmPeers;
+      if (canCallForPeer) llmCallsUsed++;
 
       const res = await this.getNoteSummary(peer, {
-        allowLlm: allowPeerLlm,
+        llmMode: canCallForPeer ? mode : "never",
+        skipSectionSummaries: true,
         signal: opts.signal,
       });
       lines.push(`- ${peer.path}: ${res.summary}`);
@@ -328,9 +391,18 @@ export class SummaryService {
       if (cached) {
         lines.push(`- ${file.path}: ${cached.summary}`);
       } else {
+        const mtime = file.stat?.mtime ?? 0;
+        const size = file.stat?.size ?? 0;
+        const memCached = this.skeletonPreviewCache.get(file.path);
+        if (memCached && memCached.mtime === mtime && memCached.size === size) {
+          lines.push(`- ${file.path}: ${memCached.preview}`);
+          continue;
+        }
         const raw = await this.app.vault.cachedRead(file);
         const content = toReadableStudyContent(file.path, raw);
-        lines.push(`- ${file.path}: ${extractFallbackPreview(content, 160)}`);
+        const preview = extractFallbackPreview(content, 160);
+        this.skeletonPreviewCache.set(file.path, { mtime, size, preview });
+        lines.push(`- ${file.path}: ${preview}`);
       }
     }
 
@@ -354,7 +426,7 @@ export class SummaryService {
     for (const file of files) {
       const raw = await this.app.vault.cachedRead(file);
       const content = toReadableStudyContent(file.path, raw);
-      const hash = sha256HexSync(content);
+      const hash = sha256HexSync(stripAnchorsForHash(content));
       const cached = this.cache.getNote(file.path);
       if (!cached || cached.hash !== hash) {
         pending++;
@@ -383,7 +455,7 @@ export class SummaryService {
         if (signal?.aborted) return;
         const next = queue.shift();
         if (!next) return;
-        await this.getNoteSummary(next, { allowLlm: true, signal });
+        await this.getNoteSummary(next, { llmMode: "force", signal });
         done++;
         onProgress?.(done, total, next.path);
       }

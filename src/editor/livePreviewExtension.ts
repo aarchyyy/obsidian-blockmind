@@ -163,7 +163,9 @@ class AddThreadPillWidget extends WidgetType {
   constructor(
     private readonly threadManager: ThreadManager,
     private readonly sourcePath: string,
-    private readonly block: ParsedBlock,
+    private readonly blockStartLine: number,
+    private readonly getBlocks: (doc: Text) => ParsedBlock[],
+    private readonly fallbackBlock: ParsedBlock,
     private readonly signature: string
   ) {
     super();
@@ -205,7 +207,12 @@ class AddThreadPillWidget extends WidgetType {
       if (!sel.empty && sel.to - sel.from <= 1200) {
         selectedQuote = view.state.doc.sliceString(sel.from, sel.to).trim();
       }
-      this.threadManager.openEphemeralComposer(this.sourcePath, this.block, {
+      const liveBlocks = this.getBlocks(view.state.doc);
+      const liveBlock =
+        liveBlocks.find((b) => b.startLine === this.blockStartLine) ||
+        findBlockAtLine(liveBlocks, this.blockStartLine) ||
+        this.fallbackBlock;
+      this.threadManager.openEphemeralComposer(this.sourcePath, liveBlock, {
         initialQuote: selectedQuote || undefined,
       });
     });
@@ -285,7 +292,7 @@ export function createBlockMindEditorExtension(
 
     const threads = threadManager.getThreadsForSource(sourcePath);
     const { attached } = resolveThreadsForDocument(
-      state.doc.toString(),
+      "",
       threads,
       sourcePath,
       blocks
@@ -302,6 +309,10 @@ export function createBlockMindEditorExtension(
         blocks.find((b) => getEphemeralBlockKey(b) === ephemeral.blockKey) ||
         blocks.find((b) => b.contentHash === ephemeral.block.contentHash) ||
         blocks.find((b) => b.startLine === ephemeral.block.startLine);
+      if (ephemeralTargetBlock) {
+        ephemeral.block = ephemeralTargetBlock;
+        ephemeral.blockKey = getEphemeralBlockKey(ephemeralTargetBlock);
+      }
     }
 
     const occupiedLines = new Set<number>();
@@ -404,13 +415,15 @@ export function createBlockMindEditorExtension(
           Math.max(1, activeBlock.anchorLine + 1)
         );
         const pos = state.doc.line(lineNum1).to;
-        const sig = `add#${sourcePath}#${activeBlock.startLine}#${activeBlock.contentHash}`;
+        const sig = `add#${sourcePath}#${activeBlock.startLine}`;
         pendingWidgets.push({
           pos,
           deco: Decoration.widget({
             widget: new AddThreadPillWidget(
               threadManager,
               sourcePath,
+              activeBlock.startLine,
+              getBlocksCached,
               activeBlock,
               sig
             ),
@@ -436,6 +449,13 @@ export function createBlockMindEditorExtension(
     },
     update(deco, tr) {
       let shouldRebuild = tr.docChanged;
+      if (
+        !shouldRebuild &&
+        tr.startState.field(editorLivePreviewField, false) !==
+          tr.state.field(editorLivePreviewField, false)
+      ) {
+        shouldRebuild = true;
+      }
       for (const eff of tr.effects) {
         if (
           eff.is(refreshBlockMindEffect) ||
@@ -461,10 +481,22 @@ export function createBlockMindEditorExtension(
     class {
       private unsubs: Array<() => void> = [];
       private rafId: number | null = null;
+      private refreshRafId: number | null = null;
       private pendingRefresh = false;
       private lastHoverBlockStart: number | null = null;
 
       private onMouseMove = (e: MouseEvent) => {
+        if (e.buttons !== 0) return;
+        const isLivePreview = this.view.state.field(
+          editorLivePreviewField,
+          false
+        );
+        if (isLivePreview === false) return;
+        const info = this.view.state.field(editorInfoField, false);
+        const sourcePath = info?.file?.path;
+        if (!sourcePath || isExcludedProjectPath(sourcePath, getSettings())) {
+          return;
+        }
         const target = e.target as HTMLElement | null;
         if (
           target &&
@@ -512,10 +544,20 @@ export function createBlockMindEditorExtension(
         this.view.dom.addEventListener("mousemove", this.onMouseMove);
         this.view.dom.addEventListener("mouseleave", this.onMouseLeave);
 
-        const scheduleRefresh = () => {
+        const scheduleRefresh = (payload?: Record<string, unknown>) => {
+          const info = this.view.state.field(editorInfoField, false);
+          const currentPath = info?.file?.path;
+          if (
+            payload?.sourcePath &&
+            currentPath &&
+            payload.sourcePath !== currentPath
+          ) {
+            return;
+          }
           if (this.pendingRefresh) return;
           this.pendingRefresh = true;
-          window.requestAnimationFrame(() => {
+          this.refreshRafId = window.requestAnimationFrame(() => {
+            this.refreshRafId = null;
             this.pendingRefresh = false;
             try {
               this.view.dispatch({
@@ -533,8 +575,15 @@ export function createBlockMindEditorExtension(
         );
       }
 
-      update(_update: ViewUpdate): void {
-        // StateField handles document/effect updates directly
+      update(update: ViewUpdate): void {
+        if (update.selectionSet || update.docChanged) {
+          const line = update.state.field(activeBlockLineField, false);
+          if (line !== null && line !== undefined) {
+            const blocks = getBlocksCached(update.state.doc);
+            const block = findBlockAtLine(blocks, line);
+            this.lastHoverBlockStart = block ? block.startLine : null;
+          }
+        }
       }
 
       destroy(): void {
@@ -542,6 +591,9 @@ export function createBlockMindEditorExtension(
         this.view.dom.removeEventListener("mouseleave", this.onMouseLeave);
         if (this.rafId !== null) {
           window.cancelAnimationFrame(this.rafId);
+        }
+        if (this.refreshRafId !== null) {
+          window.cancelAnimationFrame(this.refreshRafId);
         }
         for (const u of this.unsubs) u();
         this.unsubs = [];

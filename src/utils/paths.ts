@@ -43,7 +43,15 @@ export function sanitizeFileSegment(input: string, maxLength = 48): string {
     .replace(/[\\/:*?"<>|#^\[\]]+/g, "_")
     .replace(/\s+/g, "_")
     .replace(/_+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  const fallback = replaced || "untitled";
-  return fallback.slice(0, maxLength);
+    .replace(/^[._\s]+|[._\s]+$/g, "");
+  let fallback = replaced === "." || replaced === ".." || !replaced ? "untitled" : replaced;
+  if (fallback.length > maxLength) {
+    let end = maxLength;
+    const code = fallback.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end--;
+    }
+    fallback = fallback.slice(0, Math.max(1, end)).replace(/[._\s]+$/g, "") || "untitled";
+  }
+  return fallback;
 }

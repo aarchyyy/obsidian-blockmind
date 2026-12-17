@@ -28,10 +28,17 @@ export function isExcludedProjectPath(
     return true;
   }
 
+  const segments = norm.split("/");
+  if (segments.includes(".ipynb_checkpoints")) {
+    return true;
+  }
+
   for (const rawIgnored of settings.ignoredFolders) {
     const ignored = normalizeVaultPath(rawIgnored);
     if (!ignored) continue;
-    if (norm === ignored || norm.startsWith(`${ignored}/`)) {
+    if (!ignored.includes("/")) {
+      if (segments.includes(ignored)) return true;
+    } else if (norm === ignored || norm.startsWith(`${ignored}/`)) {
       return true;
     }
   }
@@ -115,19 +122,8 @@ export function isPathInProject(
     );
   }
 
-  if (project.rootPrefix) {
-    return (
-      norm === project.rootPrefix || norm.startsWith(`${project.rootPrefix}/`)
-    );
-  }
-
-  // Fallback bucket: anything not inside any customProjectFolders
-  const customPrefixes = settings.customProjectFolders
-    .map((f) => normalizeVaultPath(f))
-    .filter((f) => f.length > 0);
-  return !customPrefixes.some(
-    (prefix) => norm === prefix || norm.startsWith(`${prefix}/`)
-  );
+  // Nested custom folders resolve by longest-prefix match via resolveProjectForPath
+  return resolveProjectForPath(norm, settings).id === project.id;
 }
 
 /**
@@ -203,8 +199,19 @@ export async function appendProjectMemoryEntry(
   }
 
   const folder = dirnamePosix(memPath);
-  if (folder && !app.vault.getAbstractFileByPath(folder)) {
-    await app.vault.createFolder(folder);
+  if (folder) {
+    const parts = folder.split("/").filter(Boolean);
+    let cur = "";
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      if (!app.vault.getAbstractFileByPath(cur)) {
+        try {
+          await app.vault.createFolder(cur);
+        } catch {
+          // Concurrent creation is harmless
+        }
+      }
+    }
   }
   const initialContent = [
     `# ${project.name} — 项目记忆 (_ai_memory)`,

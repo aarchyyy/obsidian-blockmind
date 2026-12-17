@@ -12,6 +12,10 @@ interface PendingToolCall {
   argsBuffer: string;
 }
 
+export function isOpenAIReasoningModel(model: string): boolean {
+  return /^(?:o[1-9]|gpt-5)/i.test(model.trim());
+}
+
 /**
  * Builds deterministic OpenAI-compatible messages with the frozen Stage Prefix at positions 0..2
  * so prompt prefix caches hit across all blocks within the same stage.
@@ -42,6 +46,9 @@ export function buildOpenAIMessages(
         role: "assistant",
         content: msg.content || (msg.toolCalls?.length ? null : ""),
       };
+      if (msg.reasoningContent) {
+        payload.reasoning_content = msg.reasoningContent;
+      }
       if (msg.toolCalls && msg.toolCalls.length > 0) {
         payload.tool_calls = msg.toolCalls.map((tc) => ({
           id: tc.id,
@@ -92,11 +99,16 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
       stream: true,
     };
 
-    if (typeof request.temperature === "number") {
+    const isReasoningModel = isOpenAIReasoningModel(request.model);
+    if (typeof request.temperature === "number" && !isReasoningModel) {
       basePayload.temperature = request.temperature;
     }
     if (typeof request.maxTokens === "number") {
-      basePayload.max_tokens = request.maxTokens;
+      if (isReasoningModel) {
+        basePayload.max_completion_tokens = request.maxTokens;
+      } else {
+        basePayload.max_tokens = request.maxTokens;
+      }
     }
     if (
       request.tools &&
@@ -111,6 +123,9 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
           parameters: t.parameters,
         },
       }));
+      if (request.toolChoice) {
+        basePayload.tool_choice = request.toolChoice;
+      }
     }
 
     const runRequest = async (
@@ -120,14 +135,19 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
       const requestBody: Record<string, unknown> = { ...basePayload };
       if (!includeTools) {
         delete requestBody.tools;
+        delete requestBody.tool_choice;
       }
       const payload = includeStreamOptions
         ? { ...requestBody, stream_options: { include_usage: true } }
         : requestBody;
 
       let carry = "";
+      let rawFull = "";
+      let sawSseData = false;
       let emittedDone = false;
       const pendingTools = new Map<number, PendingToolCall>();
+      const idToSlot = new Map<string, number>();
+      let nextAnonSlot = 0;
 
       const flushToolsAndDone = () => {
         if (emittedDone) return;
@@ -161,6 +181,7 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
         const line = rawLine.trim();
         if (!line || line.startsWith(":")) return;
         if (!line.startsWith("data:")) return;
+        sawSseData = true;
         const dataStr = line.slice(5).trim();
         if (!dataStr) return;
         if (dataStr === "[DONE]") {
@@ -211,6 +232,7 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
               delta?: {
                 content?: string | null;
                 reasoning_content?: string | null;
+                reasoning?: string | null;
                 tool_calls?: Array<{
                   index?: number;
                   id?: string;
@@ -223,10 +245,11 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
         const delta = choices?.[0]?.delta;
         if (!delta) return;
 
-        if (delta.reasoning_content) {
+        const reasoningText = delta.reasoning_content ?? delta.reasoning;
+        if (reasoningText) {
           onEvent({
             type: "reasoning-delta",
-            delta: delta.reasoning_content,
+            delta: reasoningText,
           });
         }
         if (delta.content) {
@@ -234,7 +257,21 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
         }
         if (Array.isArray(delta.tool_calls)) {
           for (const tcDelta of delta.tool_calls) {
-            const idx = tcDelta.index ?? 0;
+            let idx: number;
+            if (typeof tcDelta.index === "number") {
+              idx = tcDelta.index;
+              nextAnonSlot = Math.max(nextAnonSlot, idx + 1);
+            } else if (tcDelta.id && idToSlot.has(tcDelta.id)) {
+              idx = idToSlot.get(tcDelta.id)!;
+            } else {
+              while (pendingTools.has(nextAnonSlot)) {
+                nextAnonSlot++;
+              }
+              idx = nextAnonSlot++;
+              if (tcDelta.id) {
+                idToSlot.set(tcDelta.id, idx);
+              }
+            }
             let entry = pendingTools.get(idx);
             if (!entry) {
               entry = {
@@ -258,6 +295,9 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
         headers,
         JSON.stringify(payload),
         (chunk) => {
+          if (!sawSseData) {
+            rawFull += chunk;
+          }
           const { lines, nextCarry } = parseSseLines(chunk, carry);
           carry = nextCarry;
           for (const line of lines) {
@@ -270,11 +310,81 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
       if (carry.trim()) {
         processLine(carry);
       }
+      // Fallback for proxies/endpoints returning a non-streaming JSON object
+      if (!sawSseData && rawFull.trim().startsWith("{")) {
+        try {
+          const json = JSON.parse(rawFull) as {
+            error?: { message?: unknown } | string;
+            usage?: {
+              prompt_tokens?: number;
+              completion_tokens?: number;
+              prompt_tokens_details?: { cached_tokens?: number };
+              prompt_cache_hit_tokens?: number;
+            };
+            choices?: Array<{
+              message?: {
+                content?: string | null;
+                reasoning_content?: string | null;
+                reasoning?: string | null;
+                tool_calls?: Array<{
+                  id?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
+            }>;
+          };
+          if (json.error) {
+            const errMsg =
+              typeof json.error === "object" && "message" in json.error
+                ? String(json.error.message)
+                : JSON.stringify(json.error);
+            throw new Error(`Provider error: ${errMsg}`);
+          }
+          if (json.usage) {
+            onEvent({
+              type: "usage",
+              usage: {
+                promptTokens: json.usage.prompt_tokens,
+                completionTokens: json.usage.completion_tokens,
+                cacheReadTokens:
+                  json.usage.prompt_tokens_details?.cached_tokens ??
+                  json.usage.prompt_cache_hit_tokens,
+              },
+            });
+          }
+          const msg = json.choices?.[0]?.message;
+          const rText = msg?.reasoning_content ?? msg?.reasoning;
+          if (rText) onEvent({ type: "reasoning-delta", delta: rText });
+          if (msg?.content) onEvent({ type: "text-delta", delta: msg.content });
+          if (Array.isArray(msg?.tool_calls)) {
+            msg.tool_calls.forEach((tc, i) => {
+              if (!tc.function?.name) return;
+              pendingTools.set(i, {
+                id: tc.id || `tc_${i}`,
+                name: tc.function.name,
+                argsBuffer: tc.function.arguments || "",
+              });
+            });
+          }
+        } catch (parseErr) {
+          if (
+            parseErr instanceof Error &&
+            parseErr.message.startsWith("Provider error:")
+          ) {
+            throw parseErr;
+          }
+        }
+      }
       flushToolsAndDone();
     };
 
     let includeStreamOptions = true;
     let includeTools = Boolean(basePayload.tools);
+    const hasToolHistory = request.messages.some(
+      (m) =>
+        m.role === "tool" ||
+        (m.role === "assistant" && Boolean(m.toolCalls?.length))
+    );
 
     while (true) {
       try {
@@ -288,6 +398,7 @@ export class OpenAICompatAdapter implements LLMProviderAdapter {
           }
           if (
             includeTools &&
+            !hasToolHistory &&
             /(tool|function|reasoning)/i.test(err.bodyText)
           ) {
             includeTools = false;

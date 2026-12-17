@@ -106,13 +106,23 @@ export function splitMarkdownIntoSections(
     let start = 0;
     let part = 1;
     while (start < sec.text.length) {
-      const end = Math.min(sec.text.length, start + maxChunkChars);
+      let end = Math.min(sec.text.length, start + maxChunkChars);
+      if (end < sec.text.length && end > start) {
+        const prevCode = sec.text.charCodeAt(end - 1);
+        if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+          end--;
+        }
+      }
       out.push({
         heading: part === 1 ? sec.heading : `${sec.heading} (片段 ${part})`,
         text: sec.text.slice(start, end),
       });
       if (end >= sec.text.length) break;
       start = Math.max(start + 1, end - overlapChars);
+      const startCode = sec.text.charCodeAt(start);
+      if (startCode >= 0xdc00 && startCode <= 0xdfff && start + 1 < end) {
+        start++;
+      }
       part++;
     }
   }
@@ -139,7 +149,12 @@ export function readNoteSectionFromContent(
   }
 
   const lines = body.split(/\r?\n/);
-  const needle = heading.trim().toLowerCase();
+  const normalizedHeading = heading
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/\s*\(片段\s*\d+\)\s*$/, "")
+    .trim();
+  const needle = normalizedHeading.toLowerCase();
 
   let startIdx = -1;
   let targetLevel = 6;

@@ -88,6 +88,7 @@ export class SummaryCacheStore {
   private data: SummaryCacheData = emptyCache();
   private dirty = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushPromise: Promise<void> | null = null;
 
   constructor(
     private app: App,
@@ -133,6 +134,7 @@ export class SummaryCacheStore {
   deleteNote(path: string): void {
     if (this.data.notes[path]) {
       delete this.data.notes[path];
+      this.data.projects = {};
       this.scheduleSave();
     }
   }
@@ -143,6 +145,14 @@ export class SummaryCacheStore {
     if (entry) {
       this.data.notes[newPath] = entry;
       delete this.data.notes[oldPath];
+      this.data.projects = {};
+      this.scheduleSave();
+    }
+  }
+
+  invalidateProject(projectId: string): void {
+    if (this.data.projects[projectId]) {
+      delete this.data.projects[projectId];
       this.scheduleSave();
     }
   }
@@ -206,20 +216,34 @@ export class SummaryCacheStore {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    if (!this.dirty) return;
-    this.dirty = false;
-    try {
-      await this.app.vault.adapter.mkdir(this.pluginDir);
-    } catch {
-      // Directory likely already exists
+    if (this.flushPromise) {
+      await this.flushPromise;
     }
-    try {
-      await this.app.vault.adapter.write(
-        this.cacheFilePath,
-        JSON.stringify(this.data, null, 2)
-      );
-    } catch (err) {
-      console.warn("[BlockMind] Failed to persist summary cache:", err);
+    while (this.dirty) {
+      this.dirty = false;
+      const run = (async () => {
+        try {
+          await this.app.vault.adapter.mkdir(this.pluginDir);
+        } catch {
+          // Directory likely already exists
+        }
+        try {
+          await this.app.vault.adapter.write(
+            this.cacheFilePath,
+            JSON.stringify(this.data, null, 2)
+          );
+        } catch (err) {
+          console.warn("[BlockMind] Failed to persist summary cache:", err);
+        }
+      })();
+      this.flushPromise = run;
+      try {
+        await run;
+      } finally {
+        if (this.flushPromise === run) {
+          this.flushPromise = null;
+        }
+      }
     }
   }
 }

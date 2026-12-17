@@ -28,7 +28,8 @@ export async function completeTextOnce(
   model: string,
   systemPrompt: string,
   userPrompt: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxTokens = 1024
 ): Promise<string> {
   const adapter = getProviderAdapter(provider.kind);
   let output = "";
@@ -41,7 +42,7 @@ export async function completeTextOnce(
         stageContextBlock: "",
       },
       messages: [{ role: "user", content: userPrompt }],
-      maxTokens: 1024,
+      maxTokens,
       signal,
     },
     (ev) => {
@@ -68,7 +69,14 @@ export async function testProviderConnection(
       "Ping",
       undefined
     );
-    return { ok: true, reply: reply.trim() || "OK" };
+    const trimmed = reply.trim();
+    if (!trimmed) {
+      return {
+        ok: false,
+        error: "模型返回空响应，请检查模型名称与 Base URL 配置",
+      };
+    }
+    return { ok: true, reply: trimmed };
   } catch (err) {
     return {
       ok: false,

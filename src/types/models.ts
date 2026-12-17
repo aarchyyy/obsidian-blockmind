@@ -57,6 +57,7 @@ export interface ContextProvenance {
   memoryFileIncluded: boolean;
   retrievedSources: Array<{ path: string; heading?: string; score?: number }>;
   toolSources: string[];
+  bridgedCards?: BridgedCardSummary[];
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
   promptTokens?: number;
@@ -101,6 +102,7 @@ export interface ThreadDocument {
   blockFingerprint: string;
   memoryMode: MemoryMode;
   modelOverride?: string;
+  bridgeEnabled?: boolean;
   mastery: MasteryStatus;
   starred: boolean;
   forkSource?: ForkSource;
@@ -160,6 +162,83 @@ export type SummaryPolicy = "lazy" | "manual";
 
 export type BlockIdVisibilityStyle = "subtle" | "visible" | "hidden";
 
+export type CardLinkRelation =
+  | "prerequisite"
+  | "extends"
+  | "contrasts"
+  | "applies";
+
+export interface KnowledgeCardLink {
+  targetCardId: string;
+  relation: CardLinkRelation;
+  reason?: string;
+}
+
+export interface KnowledgeCard {
+  schema: "blockmind-card/v1";
+  cardId: string;
+  projectId: string;
+  threadId?: string;
+  sourcePath?: string;
+  blockId?: string;
+  headingPath: string[];
+  coreQuestion: string;
+  conciseAnswer: string;
+  concepts: string[];
+  misconceptions: string[];
+  links: KnowledgeCardLink[];
+  mastery: MasteryStatus;
+  origin: "obsidian" | "mcp";
+  distilledMsgCount: number;
+  contentHash: string;
+  customSections?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BridgedCardSummary {
+  cardId: string;
+  coreQuestion: string;
+  sourcePath?: string;
+  blockId?: string;
+  threadId?: string;
+  mastery: MasteryStatus;
+  relationHint?: string;
+}
+
+export interface RecalledKnowledgeCard {
+  card: KnowledgeCard;
+  score: number;
+  matchedVia: Array<"lexical" | "vector" | "graph">;
+  relationHint?: string;
+}
+
+export type TeachingStylePreset =
+  | "bridge-first"
+  | "feynman"
+  | "deep-derivation"
+  | "defense-drill"
+  | "socratic";
+
+export interface EmbeddingConfig {
+  enabled: boolean;
+  providerId: string;
+  model: string;
+}
+
+export interface ProjectLearningProfile {
+  enableAutoDistill: boolean;
+  enableBridgeByDefault: boolean;
+  teachingStyle: TeachingStylePreset;
+  distillFocus: string;
+  customBridgeInstruction?: string;
+  recallTopK: number;
+  maxBridgeTokens: number;
+  minRecallScore: number;
+  weakCardBoost: number;
+  embedding?: EmbeddingConfig;
+}
+
 export interface PluginSettings {
   providers: ProviderConfig[];
   chatModel: ModelSelection;
@@ -177,6 +256,7 @@ export interface PluginSettings {
   hideBlockIdStyle: BlockIdVisibilityStyle;
   enableTools: boolean;
   quickPrompts: QuickPromptPreset[];
+  learningProfile: ProjectLearningProfile;
 }
 
 export const DEFAULT_PROVIDERS: ProviderConfig[] = [
@@ -252,6 +332,22 @@ export const DEFAULT_QUICK_PROMPTS: QuickPromptPreset[] = [
   },
 ];
 
+export const DEFAULT_LEARNING_PROFILE: ProjectLearningProfile = {
+  enableAutoDistill: true,
+  enableBridgeByDefault: true,
+  teachingStyle: "bridge-first",
+  distillFocus: "核心原理、公式推导、关键代码符号与易错点",
+  recallTopK: 4,
+  maxBridgeTokens: 450,
+  minRecallScore: 0.009,
+  weakCardBoost: 1.35,
+  embedding: {
+    enabled: false,
+    providerId: "openai",
+    model: "text-embedding-3-small",
+  },
+};
+
 export const DEFAULT_SETTINGS: PluginSettings = {
   providers: DEFAULT_PROVIDERS,
   chatModel: {
@@ -275,4 +371,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   hideBlockIdStyle: "subtle",
   enableTools: true,
   quickPrompts: DEFAULT_QUICK_PROMPTS,
+  learningProfile: {
+    ...DEFAULT_LEARNING_PROFILE,
+    embedding: { ...DEFAULT_LEARNING_PROFILE.embedding! },
+  },
 };

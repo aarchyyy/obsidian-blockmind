@@ -14,6 +14,7 @@ import {
   applyAnchorInsertionToContent,
   computeAnchorInsertion,
   computeTrigramSimilarity,
+  findBlockAtLine,
   parseMarkdownBlocks,
 } from "./blockParser";
 
@@ -144,6 +145,56 @@ export function resolveThreadsForDocument(
   return { blocks, attached, orphaned };
 }
 
+function locateLiveBlock(
+  blocks: ParsedBlock[],
+  target: ParsedBlock
+): ParsedBlock | undefined {
+  if (blocks.length === 0) return undefined;
+  if (target.blockId) {
+    const byId = blocks.find((b) => b.blockId === target.blockId);
+    if (byId) return byId;
+  }
+  const exactLineAndHash = blocks.find(
+    (b) => b.startLine === target.startLine && b.contentHash === target.contentHash
+  );
+  if (exactLineAndHash) return exactLineAndHash;
+
+  const byHash = blocks.find((b) => b.contentHash === target.contentHash);
+  if (byHash) return byHash;
+
+  // Recover via trigram similarity (prefer same heading, then whole document)
+  if (target.fingerprint) {
+    const headingKey = target.headingPath.join(" > ");
+    const sameHeading = blocks.filter(
+      (b) => b.headingPath.join(" > ") === headingKey
+    );
+    let best: ParsedBlock | undefined;
+    let bestScore = 0;
+    for (const candidate of sameHeading.length > 0 ? sameHeading : blocks) {
+      const score = computeTrigramSimilarity(
+        candidate.fingerprint,
+        target.fingerprint
+      );
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+      }
+    }
+    if (best && bestScore >= 0.5) {
+      return best;
+    }
+  }
+
+  // Fallback ONLY if the target's startLine still sits inside a live block's span (never silently jump to Block 0)
+  const atLine = blocks.find(
+    (b) => target.startLine >= b.startLine && target.startLine <= b.anchorLine
+  );
+  if (atLine) {
+    return atLine;
+  }
+  return undefined;
+}
+
 /**
  * Lazily ensures a target block has a `^ai-xxxxxx` anchor in the Markdown file.
  * Does NOT touch the file if the block already carries an ID.
@@ -154,22 +205,26 @@ export async function ensureBlockAnchor(
   block: ParsedBlock,
   preferredBlockId?: string
 ): Promise<{ blockId: string; block: ParsedBlock }> {
-  const currentContent = await app.vault.read(file);
+  const activeView = app.workspace.getActiveViewOfType(MarkdownView);
+  const hasLiveEditor = Boolean(
+    !isNotebookPath(file.path) &&
+      activeView &&
+      activeView.file?.path === file.path &&
+      activeView.editor
+  );
+
+  // Prefer live editor content over potentially stale on-disk vault content
+  const currentContent = hasLiveEditor
+    ? activeView!.editor.getValue()
+    : await app.vault.read(file);
   const currentBlocks = parseDocumentBlocks(file.path, currentContent);
 
-  // Re-locate target block in live file in case lines shifted since UI opened
-  const liveBlock =
-    (block.blockId
-      ? currentBlocks.find((b) => b.blockId === block.blockId)
-      : undefined) ||
-    currentBlocks.find(
-      (b) =>
-        b.startLine === block.startLine && b.contentHash === block.contentHash
-    ) ||
-    currentBlocks.find((b) => b.contentHash === block.contentHash) ||
-    currentBlocks[0];
+  const liveBlock = locateLiveBlock(currentBlocks, block);
+  if (!liveBlock) {
+    throw new Error("未能定位目标段落（可能已被删除或大幅修改），请重新点击该段落下的 + Chat。");
+  }
 
-  const target = liveBlock ?? block;
+  const target = liveBlock;
   if (isNotebookPath(file.path)) {
     const resolvedId = target.blockId || preferredBlockId || `cell-${target.startLine}`;
     return {
@@ -188,19 +243,11 @@ export async function ensureBlockAnchor(
   const newBlockId = preferredBlockId || generateBlockId(existingIds);
 
   // Prefer live CodeMirror editor transaction when active on this file to preserve cursor & undo stack
-  const activeView = app.workspace.getActiveViewOfType(MarkdownView);
-  if (activeView && activeView.file?.path === file.path && activeView.editor) {
+  if (hasLiveEditor && activeView?.editor) {
     const editor = activeView.editor;
     const editorContent = editor.getValue();
     const editorBlocks = parseMarkdownBlocks(editorContent);
-    const editorTarget =
-      editorBlocks.find(
-        (b) =>
-          b.startLine === target.startLine &&
-          b.contentHash === target.contentHash
-      ) ||
-      editorBlocks.find((b) => b.contentHash === target.contentHash) ||
-      target;
+    const editorTarget = locateLiveBlock(editorBlocks, target) ?? target;
 
     if (editorTarget.blockId) {
       return { blockId: editorTarget.blockId, block: editorTarget };
@@ -229,9 +276,7 @@ export async function ensureBlockAnchor(
   let updatedContent = currentContent;
   await app.vault.process(file, (raw) => {
     const blocksInProcess = parseMarkdownBlocks(raw);
-    const procTarget =
-      blocksInProcess.find((b) => b.contentHash === target.contentHash) ??
-      target;
+    const procTarget = locateLiveBlock(blocksInProcess, target) ?? target;
     if (procTarget.blockId) {
       updatedContent = raw;
       return raw;
@@ -271,7 +316,7 @@ export function formatDistilledNoteBlock(
       const line = cleanLines[i].trimEnd();
       if (i === 0) {
         const cleanedFirst = line.replace(/^\s*[-*+]\s+/, "");
-        out.push(`${subIndent}- 💡 **AI 沉淀**：${cleanedFirst}`);
+        out.push(`${subIndent}- **AI 沉淀**：${cleanedFirst}`);
       } else {
         out.push(`${subIndent}  ${line}`);
       }
@@ -281,7 +326,7 @@ export function formatDistilledNoteBlock(
 
   // Collapsible Obsidian callout
   const calloutLines = [
-    "> [!note]- 💡 AI 学习沉淀",
+    "> [!note]- AI 学习沉淀",
     ...cleanLines.map((line) => `> ${line}`),
   ];
   return calloutLines.join("\n");

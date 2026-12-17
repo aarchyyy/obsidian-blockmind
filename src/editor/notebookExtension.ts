@@ -23,6 +23,7 @@ interface MountedCellWidget {
 interface MountedNotebookLeaf {
   leaf: WorkspaceLeaf;
   filePath: string;
+  renderSeq: number;
   observer: MutationObserver;
   observedCellList: HTMLElement | null;
   mountedCells: Map<HTMLElement, MountedCellWidget>;
@@ -254,7 +255,8 @@ export class NotebookViewBridge {
 
     if (listNow && entry.observedCellList !== listNow) {
       entry.observer.disconnect();
-      entry.observer.observe(listNow, { childList: true, subtree: false });
+      // Keep observing container lightly so rebuilding .ipynb-cell-list is always detected
+      entry.observer.observe(container, { childList: true, subtree: true });
       entry.observedCellList = listNow;
       this.bindDelegatedCellHover(entry, listNow);
     } else if (!listNow && entry.observedCellList !== null) {
@@ -277,6 +279,7 @@ export class NotebookViewBridge {
     const entry: MountedNotebookLeaf = {
       leaf,
       filePath,
+      renderSeq: 0,
       observer: new MutationObserver((mutations) => {
         // Ignore mutations inside BlockMind's own injected DOM nodes
         const relevant = mutations.some((m) => {
@@ -323,7 +326,7 @@ export class NotebookViewBridge {
     };
 
     if (cellList) {
-      entry.observer.observe(cellList, { childList: true, subtree: false });
+      entry.observer.observe(container, { childList: true, subtree: true });
       this.bindDelegatedCellHover(entry, cellList);
     } else {
       entry.observer.observe(container, { childList: true, subtree: true });
@@ -379,7 +382,11 @@ export class NotebookViewBridge {
       return;
     }
     const block = entry.blockByCellEl.get(cellEl);
-    if (!block) return;
+    if (!block) {
+      entry.addBarEl?.remove();
+      entry.addBarEl = null;
+      return;
+    }
 
     if (!entry.addBarEl) {
       const bar = document.createElement("div");
@@ -419,6 +426,7 @@ export class NotebookViewBridge {
   private async renderLeaf(leaf: WorkspaceLeaf): Promise<void> {
     const entry = this.mounted.get(leaf);
     if (!entry) return;
+    const seq = ++entry.renderSeq;
 
     const file = getFileFromLeaf(leaf);
     if (!file || file.path !== entry.filePath) return;
@@ -433,7 +441,7 @@ export class NotebookViewBridge {
     }
 
     const raw = await this.app.vault.cachedRead(file);
-    if (!this.mounted.has(leaf)) return;
+    if (this.mounted.get(leaf) !== entry || entry.renderSeq !== seq) return;
 
     const threads = this.threadManager.getThreadsForSource(file.path);
     const { blocks, attached } = resolveThreadsForDocument(

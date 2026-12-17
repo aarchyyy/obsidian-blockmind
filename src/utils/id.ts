@@ -52,3 +52,25 @@ export function generateThreadId(existingIds?: Set<string>): string {
 export function generateMessageId(): string {
   return `m-${Date.now().toString(36)}-${randomBase36(4)}`;
 }
+
+/**
+ * Generates a unique knowledge card ID (`kc-xxxxxxxx`).
+ */
+export function generateCardId(existingIds?: Set<string>): string {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const candidate = `kc-${randomBase36(8)}`;
+    if (!existingIds || !existingIds.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `kc-${Date.now().toString(36)}-${randomBase36(4)}`;
+}
+
+/**
+ * Maps a threadId deterministically to its canonical knowledge cardId so
+ * synced vaults never mint duplicate cards for the same thread.
+ */
+export function deriveCardIdForThread(threadId: string): string {
+  const cleaned = threadId.replace(/^th-/, "").replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned ? `kc-${cleaned}` : generateCardId();
+}
