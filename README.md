@@ -2,7 +2,7 @@
 
 # BlockMind
 
-**Per-paragraph isolated AI study threads for Obsidian — with hierarchical stage memory, prompt-cached prefix forking, Jupyter Notebook support, and Markdown sidecar review.**
+**Per-paragraph isolated AI study threads for Obsidian — with hierarchical stage memory, prompt-cached prefix forking, distilled knowledge cards, bridge learning, Jupyter Notebook support, and a local SQLite MCP server.**
 
 [![GitHub Release](https://img.shields.io/github/v/release/aarchyyy/obsidian-blockmind?style=flat-square&color=7C3AED)](https://github.com/aarchyyy/obsidian-blockmind/releases)
 [![CI](https://github.com/aarchyyy/obsidian-blockmind/actions/workflows/ci.yml/badge.svg)](https://github.com/aarchyyy/obsidian-blockmind/actions/workflows/ci.yml)
@@ -17,35 +17,33 @@
 
 ## Why BlockMind?
 
-Long technical notes, papers, and notebooks are rarely read linearly—you want to interrogate a single equation, bullet point, or code cell in depth without turning your note into a wall of AI chat or polluting questions on paragraph B with unrelated chat from paragraph A.
+Long technical notes, papers, and notebooks are rarely read linearly—you want to interrogate a single equation, bullet point, or code cell in depth without turning your note into a wall of AI chat or polluting questions on paragraph B with unrelated chat from paragraph A. At the same time, you still want your insights to accumulate into a reusable personal knowledge graph that bridges prior takeaways into new questions—both inside Obsidian and from external coding/research agents via MCP.
 
-**BlockMind** attaches independent, foldable AI conversation cards directly beneath individual blocks (`paragraph`, `list-item`, `heading`, `code`, `math`, `blockquote`, `callout`, `table`, and `.ipynb` cells) while sharing a **deterministic Stage-Base Prefix** across sibling blocks in the same section so **Prompt Prefix Caching** stays hot and cross-thread chat never leaks.
+**BlockMind** attaches independent, foldable AI conversation cards directly beneath individual blocks (`paragraph`, `list-item`, `heading`, `code`, `math`, `blockquote`, `callout`, `table`, and `.ipynb` cells), keeps sibling blocks in the same section sharing a **deterministic Stage-Base Prefix** so **Prompt Prefix Caching** stays hot, and automatically distills Q&A threads into structured Markdown knowledge cards synced with a local SQLite + FTS5 engine.
 
 ---
 
 ## Key Features
 
 - **Per-Block Isolated Threads & Lazy Anchoring**
-  - Hover any Markdown block or Jupyter Notebook cell to open an ephemeral `+ Chat` composer—your source note stays untouched until you send your first question.
-  - Lazily injects compact `^ai-xxxxxx` block IDs (`cell-<id>` for `.ipynb`), recovers moved or edited blocks via normalized text fingerprints and trigram similarity, and alerts the model if the anchored paragraph changed.
+  - Hover or click any Markdown block or Jupyter Notebook cell to open a zero-layout-shift `+ Chat` composer—your source note stays untouched until you send your first question.
+  - Lazily injects compact `^ai-xxxxxx` block IDs (`cell-<id>` for `.ipynb`, spacing tables safely), recovers moved or edited blocks via normalized text fingerprints and trigram similarity, and alerts the model if the anchored paragraph changed.
 - **Stage-Base Prefix Forking (Prompt Caching Ready)**
-  - Separates every prompt into a deterministic, byte-identical `stablePrefix` (system guidelines, `_ai_memory.md`, project skeleton, prior section summaries, and current stage context) and an isolated `forkSuffix` (target block, stale diff, and that block's own pruned history).
+  - Separates every prompt into a deterministic, byte-identical `stablePrefix` (system guidelines, `_ai_memory.md`, project skeleton, prior section summaries, and current stage/note context) and a per-turn `forkSuffix` (`turnContextMessage` for dynamic bridge recalls + target block, stale diff, and pruned block history).
   - Supports four memory modes per thread: `auto` (degrades long notes above `stageDegradeThresholdTokens` to stage summaries), `project`, `stage`, and `section`.
-- **Controllable Project Memory & Strict Isolation**
-  - Recognizes `_ai_memory.md` (customizable) as persistent, human-curated project context (like a `CLAUDE.md` for your study vault).
-  - Stores all threads as human-readable, YAML-frontmattered Markdown sidecar files under `_ai_threads/`, while strictly excluding `_ai_threads/` and `.obsidian/` from BM25 indexing, summaries, and LLM tools.
-- **Multi-Provider Streaming & Dual-Model Routing**
-  - Built-in adapters for **OpenAI** (and OpenAI-compatible APIs), **DeepSeek**, **Anthropic Claude**, **Google Gemini**, and local **Ollama**, plus custom endpoints.
-  - Route heavy Q&A/tool calls to a flagship `chatModel` and route background summarization & thread compaction to a low-cost `summaryModel`.
-- **Read-Only Project Retrieval Tools**
-  - Hybrid CJK + code-identifier `BM25Index` with 1-hop wikilink boost (`metadataCache.resolvedLinks`).
-  - Bounded tool loop (`list_project_files`, `search_project_notes`, `read_note_section`) with automatic pruning of old raw tool payloads.
-- **Active Learning & Review Workflows**
-  - **Branching & Cross-Block Forking (`⑂`)**: Fork from any assistant turn within a block or fork insights from another paragraph in the same stage.
-  - **Mastery Check**: Generate targeted quiz questions and evaluate your understanding across `unassessed`, `learning`, `shaky`, and `mastered`.
-  - **Cross-Thread Citations (`@`) & Selection Quotes**: Quote highlighted text or reference conclusions from other threads.
-  - **Distill to Note / Memory**: Save refined takeaways back into your Markdown note (as a collapsible callout or sub-bullet) or append persistent insights to `_ai_memory.md`.
-  - **Right-Hand Review Sidebar**: Switch between a wide **Pinned Thread** view, **Note Q&A Outline** (with Mastery filters), **Global Search**, and **Orphan Recovery**.
+- **Distilled Knowledge Base & Bridge Learning ("以旧带新")**
+  - Automatically distills conversations in the background (or on demand via `backfill-project-knowledge`) into lossless `blockmind-card/v1` Markdown cards under `_ai_threads/_knowledge/`, preserving manual body edits and custom sections.
+  - Recalls relevant prior Q&A cards into `turnContextMessage` via **3-way Hybrid Retrieval** (lexical BM25/FTS5 + directed concept dependency graph with `prerequisite` / `extends` / `contrasts` / `applies` edges + optional embedding vector RRF with `weakCardBoost`), keeping `stablePrefix` cache-stable.
+- **Per-Project Learning Profiles (`.blockmind.json`)**
+  - Configure each project with a visual modal (`ProjectProfileEditModal` in Settings) supporting 5 teaching style presets (`bridge-first`, `feynman`, `deep-derivation`, `defense-drill`, `socratic`), custom `distillFocus`, `recallTopK`, `maxBridgeTokens`, `weakCardBoost`, and optional embedding provider/model settings.
+- **Local SQLite MCP Server (`blockmind-mcp`)**
+  - Ships a standalone stdio MCP server built on Node.js `>= 22.13` built-in `node:sqlite` + FTS5 + Float32 BLOB embeddings (zero native C++ addons).
+  - Incrementally syncs Vault `_ai_threads/_knowledge/` Markdown cards ↔ `knowledge.sqlite`, reads `.obsidian/plugins/obsidian-blockmind/data.json` automatically, supports both `Content-Length` and NDJSON framing, and exposes 7 tools (`recall_prior_qa`, `trace_concept_chain`, `distill_qa`, `list_knowledge_cards`, `update_card_mastery`, `get_project_profile`, `sync_vault`).
+- **Multi-Provider Streaming, Dual-Model Routing & 5 Read-Only Tools**
+  - Built-in adapters for **OpenAI** (including `o*` / `gpt-5` `max_completion_tokens`), **DeepSeek** (preserving `reasoning_content` across tool turns), **Anthropic Claude** (incremental cache breakpoints), **Google Gemini** (`x-goog-api-key` + `thoughtSignature`), and local **Ollama**, plus custom endpoints.
+  - Route main Q&A to `chatModel` and summarization/distillation/compaction to `summaryModel` (falling back to `chatModel` if `summaryModel` has no key), with 5 strictly read-only project tools: `list_project_files`, `search_project_notes`, `read_note_section`, `recall_prior_qa`, and `trace_concept_chain`.
+- **Active Learning & Review Sidebar**
+  - Intra-block branching, cross-block/stage forking (`⑂`), Mastery Check (`unassessed` / `learning` / `shaky` / `mastered`), `@` cross-thread citations, selection quoting, Distill-to-Note / `_ai_memory.md` modals, and a 4-tab Review Sidebar (**Pinned Thread**, **Note Q&A Outline**, **Global Search**, and **Knowledge Base** with Orphan Recovery).
 
 ---
 
@@ -54,10 +52,10 @@ Long technical notes, papers, and notebooks are rarely read linearly—you want 
 ```mermaid
 flowchart TB
     subgraph Views["Obsidian Views"]
-        LP["Live Preview<br/>(CodeMirror 6 Extension)"]
-        RV["Reading View<br/>(Markdown Post-Processor)"]
+        LP["Live Preview<br/>(CodeMirror 6)"]
+        RV["Reading View<br/>(Post-Processor)"]
         NB["Jupyter Notebook<br/>(.ipynb Cell Bridge)"]
-        SB["Review Sidebar<br/>(Pinned · Outline · Search)"]
+        SB["Review Sidebar<br/>(Pinned · Outline · Search · Knowledge)"]
     end
 
     subgraph Core["Anchor & Thread State"]
@@ -67,27 +65,34 @@ flowchart TB
         SS["SidecarStore<br/>(_ai_threads/*.md)"]
     end
 
-    subgraph Context["Hierarchical Memory & Retrieval"]
-        PR["projectResolver<br/>(_ai_memory.md · Scope)"]
-        SUM["SummaryService &<br/>SummaryCacheStore"]
-        BM["BM25Index<br/>(CJK + Identifier + 1-hop)"]
-        CA["ContextAssembler<br/>(stablePrefix + forkSuffix)"]
+    subgraph Knowledge["Distilled Knowledge & Hybrid Retrieval"]
+        DS["DistillService &<br/>cardFormat (.md cards)"]
+        KS["KnowledgeStore &<br/>HybridRetriever (BM25 + Graph + RRF)"]
+        PF["ProfileResolver<br/>(.blockmind.json)"]
     end
 
-    subgraph LLM["Orchestration & Providers"]
-        OR["ChatOrchestrator &<br/>Read-Only Project Tools"]
+    subgraph MemoryLLM["Hierarchical Memory & LLM"]
+        PR["projectResolver &<br/>SummaryService"]
+        CA["ContextAssembler<br/>(stablePrefix + turnContext + forkSuffix)"]
+        OR["ChatOrchestrator &<br/>5 Read-Only Tools"]
         PRV["OpenAI · DeepSeek · Claude<br/>Gemini · Ollama"]
     end
 
+    subgraph MCP["External Agent Bridge (Node >= 22.13)"]
+        MS["blockmind-mcp.mjs<br/>(Content-Length / NDJSON)"]
+        SQ["SqliteKnowledgeStore<br/>(node:sqlite FTS5 + BLOB)"]
+        VS["vaultSync<br/>(_ai_threads/_knowledge/ ↔ SQLite)"]
+    end
+
     Views --> TM
-    LP & RV --> BP
-    NB --> BP
-    TM <--> BAE
-    TM <--> SS
-    TM --> OR
-    OR --> CA
-    CA --> PR & SUM & BM
+    LP & RV & NB --> BP
+    TM <--> BAE & SS
+    TM --> DS & OR
+    DS <--> KS & PF
+    OR --> CA --> PR & KS & PF
     OR <--> PRV
+    MS --> SQ <--> VS
+    VS <-.-> DS
 ```
 
 ---
@@ -109,6 +114,8 @@ flowchart TB
 
 ### Option 3: Build from Source
 
+Requires **Node.js `>= 22.13.0`** (for the MCP SQLite build & tests):
+
 ```bash
 git clone https://github.com/aarchyyy/obsidian-blockmind.git
 cd obsidian-blockmind
@@ -121,12 +128,40 @@ Pass `--copy` if you prefer copying files instead of symlinking.
 
 ---
 
+## Local SQLite MCP Server (`blockmind-mcp`)
+
+BlockMind includes an optional stdio MCP server (`dist/blockmind-mcp.mjs`, also published in [GitHub Releases](https://github.com/aarchyyy/obsidian-blockmind/releases/latest)) so external coding assistants (Claude Code, Cursor, Codex, Antigravity, etc.) can recall prior distilled Q&A cards, trace concept chains, and save new distilled cards directly back into your Vault.
+
+1. Ensure **Node.js `>= 22.13.0`** is installed (`node -v`).
+2. Download `blockmind-mcp.mjs` from Releases (or run `npm run build:mcp` locally).
+3. Register the MCP server in your client config:
+
+```json
+{
+  "mcpServers": {
+    "blockmind": {
+      "command": "node",
+      "args": [
+        "/path/to/blockmind-mcp.mjs",
+        "--vault",
+        "/path/to/your/ObsidianVault"
+      ]
+    }
+  }
+}
+```
+
+- Automatically reads `_ai_threads` folder, `_ai_memory.md`, project scope, and optional embedding settings from `<Vault>/.obsidian/plugins/obsidian-blockmind/data.json` (can also be overridden via `--thread-folder`, `--db`, `BLOCKMIND_VAULT`, `BLOCKMIND_EMBEDDING_*`).
+- Available MCP tools: `recall_prior_qa`, `trace_concept_chain`, `distill_qa`, `list_knowledge_cards`, `update_card_mastery`, `get_project_profile`, and `sync_vault`.
+
+---
+
 ## Quick Start
 
 1. Open **Settings → BlockMind** and configure an API key for OpenAI, DeepSeek, Anthropic, Gemini, or point to a local Ollama server (`http://127.0.0.1:11434/v1`).
 2. Click **Test Connection (测试连通)** to verify your provider and assign your **Chat Model** and **Summary Model**.
 3. Open any Markdown note or `.ipynb` file, hover over a paragraph or cell, and click **`+ Chat`** (or run the command **`在当前段落 / Notebook 单元格下添加对话`**).
-4. Optionally create an `_ai_memory.md` file at your project root for persistent terminology, definitions, and study preferences.
+4. Optionally create an `_ai_memory.md` file or click **Edit `.blockmind.json`** in Settings to customize teaching style, distillation focus, and bridge recall behavior per project.
 
 ---
 
@@ -141,6 +176,7 @@ Pass `--copy` if you prefer copying files instead of symlinking.
 | `mastery-check-at-cursor-block` | Start a Mastery Check quiz on the current block or Notebook cell |
 | `expand-all-threads-in-note` | Expand all anchored thread cards in the active note |
 | `collapse-all-threads-in-note` | Collapse all thread cards in the active note |
+| `backfill-project-knowledge` | Batch-distill existing threads in the current project into knowledge cards |
 | Editor Right-Click Menu (`✦ 在此段落向 AI 提问 (BlockMind)`) | Ask AI about the current block (automatically quoting selected text) |
 
 ### Thread Card & Modal Shortcuts
@@ -164,7 +200,7 @@ Pass `--copy` if you prefer copying files instead of symlinking.
 | `stage` | Project memory file + compressed prior-section summaries + current top-level section | Long papers, textbooks, or large notebooks |
 | `section` | Project memory file + current section only | Fast, focused Q&A on an isolated section |
 
-Project boundaries can be configured in settings as **Whole Vault**, **Top-Level Folders**, or **Custom Folders**, with custom `ignoredFolders` (default: `.trash`, `templates`).
+Project boundaries can be configured in settings as **Whole Vault**, **Top-Level Folders**, or **Custom Folders**, with custom `ignoredFolders` (default: `.trash`, `templates`) and automatic exclusion of `_ai_threads/`, `.obsidian/`, and `.ipynb_checkpoints/`.
 
 ---
 
@@ -176,17 +212,21 @@ obsidian-blockmind/
 │   ├── anchor/        # Markdown block parser, fingerprint matching & lazy ^ai-xxxxxx anchoring
 │   ├── core/          # ThreadManager state machine, locks, branching & streaming lifecycle
 │   ├── editor/        # Live Preview (CodeMirror 6), Reading View & .ipynb Notebook integrations
-│   ├── llm/           # Orchestrator, read-only project tools, transport & provider adapters
+│   ├── knowledge/     # Knowledge cards, auto-distillation, .blockmind.json profiles & hybrid retrieval
+│   ├── llm/           # Orchestrator, 5 read-only project tools, transport & provider adapters
+│   ├── mcp/           # Standalone Node >= 22.13 SQLite + FTS5 stdio MCP server & vaultSync
 │   ├── memory/        # ContextAssembler (Stage-Base Prefix Forking), ProjectResolver & SummaryService
 │   ├── notebook/      # Jupyter .ipynb parser and cell output extractor
 │   ├── retrieval/     # Hybrid CJK/identifier tokenizer & BM25 index
 │   ├── storage/       # Lossless Markdown sidecar serializer/parser (_ai_threads/)
 │   ├── types/         # Core domain models and default settings
-│   ├── ui/            # ThreadCardView, Review Sidebar, SettingsTab & Modals
+│   ├── ui/            # ThreadCardView, 4-tab Review Sidebar, SettingsTab & Modals
 │   ├── utils/         # Pure-JS SHA-256, CommonMark fence state machine, path & token helpers
 │   └── main.ts        # Obsidian Plugin entry point
-├── tests/             # Vitest unit tests & Obsidian runtime mocks
+├── tests/             # Vitest unit tests (13 suites, 59 tests) & Obsidian runtime mocks
 ├── scripts/           # link-vault.mjs & version-bump.mjs
+├── esbuild.config.mjs # Obsidian plugin bundle config (mobile-safe, zero static Node builtins)
+├── esbuild.mcp.mjs    # Standalone MCP server bundle config
 ├── manifest.json      # Obsidian plugin manifest
 ├── versions.json      # Obsidian version compatibility map
 └── styles.css         # Plugin theme-aware styles
@@ -200,7 +240,8 @@ obsidian-blockmind/
 npm run dev         # Watch & rebuild main.js with esbuild
 npm run typecheck   # Run TypeScript compiler checks
 npm test            # Run Vitest suite (tests/**/*.test.ts)
-npm run build       # Typecheck + minified production bundle
+npm run build       # Typecheck + production plugin bundle + dist/blockmind-mcp.mjs
+npm run build:mcp   # Build only dist/blockmind-mcp.mjs
 ```
 
 For contributor workflow, release tagging rules, and security details, see [CONTRIBUTING.md](./CONTRIBUTING.md) and [SECURITY.md](./SECURITY.md).

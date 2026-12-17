@@ -19,7 +19,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -33,3 +33,13 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Verify mobile-safe plugin bundle & MCP artifact
+        shell: bash
+        run: |
+          test -s main.js
+          test -x dist/blockmind-mcp.mjs
+          if grep -qE 'require\(["'\''](fs|path|crypto|http|https|zlib|node:)' main.js; then
+            echo "Error: main.js contains static Node built-in require() calls."
+            exit 1
+          fi
