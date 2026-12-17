@@ -1,7 +1,7 @@
 {
   "name": "obsidian-blockmind",
-  "version": "0.1.0",
-  "description": "Per-paragraph isolated AI study threads with hierarchical project & stage memory, prompt-cached stage forking, and Markdown sidecar review.",
+  "version": "0.2.0",
+  "description": "Per-paragraph isolated AI study threads with hierarchical stage memory, prompt-cached prefix forking, distilled knowledge cards, bridge learning, Jupyter notebook support, and local SQLite MCP integration.",
   "main": "main.js",
   "private": true,
   "author": "Archy <https://github.com/aarchyyy>",
@@ -14,12 +14,14 @@
     "url": "https://github.com/aarchyyy/obsidian-blockmind/issues"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "typecheck": "tsc --noEmit --skipLibCheck",
-    "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production && node esbuild.mcp.mjs production",
+    "build:mcp": "node esbuild.mcp.mjs production",
+    "mcp": "node dist/blockmind-mcp.mjs",
     "test": "vitest run",
     "version": "node scripts/version-bump.mjs && git add manifest.json versions.json",
     "link-vault": "node scripts/link-vault.mjs"
@@ -33,7 +35,10 @@
     "markdown",
     "jupyter",
     "prompt-caching",
-    "knowledge-management"
+    "knowledge-management",
+    "mcp",
+    "sqlite",
+    "knowledge-graph"
   ],
   "license": "MIT",
   "devDependencies": {
