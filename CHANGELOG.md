@@ -5,6 +5,19 @@ All notable changes to **BlockMind** (`obsidian-blockmind`) will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-18
+
+### Added
+- **Antigravity 3-in-1 MCP App Workbench (`ui://blockmind/workbench.html`)**: Self-contained single-file HTML/CSS/JS workbench (`src/app/workbench.ts`, `src/app/graphRenderer.ts`, `esbuild.app.mjs`) with Knowledge Cards (inline edit/create, two-step delete, live mastery counts, `updateModelContext` & `sendMessage`), Interactive SVG Concept Dependency Graph (edge-clipped arrows, upstream/downstream highlighting), and 2-tier Configuration & Presets UI.
+- **Two-Tier Layered Configuration & 5 Built-in Presets**: `resolveLayeredProfile()` merging `DEFAULT → preset (general|codebase|paper|defense|feynman) → ~/.blockmind/config.json → <project>/.blockmind.json`, plus `cardTemplate` custom section templates.
+- **Two-Tier Scope Routing (`src/mcp/scopeResolver.ts`)**: Dynamic routing between global personal knowledge base (`~/.blockmind/vault` or bound Obsidian Vault) and project-local storage, backed by multi-store `StoreRegistry` and cross-project recall (`projectId = "*"`).
+- **MCP Server Expansion**: Added `resources` capability, 2 new model tools (`configure_learning_profile`, `open_workbench`), and 4 App-only tools (`visibility: ["app"]`: `app_workbench_state`, `app_get_card`, `app_mutate_card`, `app_save_config`).
+- **Antigravity Plugin & Codex Kit Distribution (`agent-kit/`, `scripts/build-kits.mjs`, `scripts/install-local.mjs`)**: 5 shared skills (`blockmind-{study,quiz,distill,review,config}`), low-friction `AGENTS.md` rules, one-command local installers (`npm run install:{antigravity,codex,all}`), and 4 new test suites (`scopeAndProfile`, `mcpAppAndTools`, `kitsPackaging`, `userJourneySimulation` — 17 suites / 74 tests total).
+
+### Fixed
+- **Concurrency & Performance**: Switched routine MCP read/write sync from full `forceSync` to incremental `mtimeMs + size` sync to eliminate unnecessary SQLite write-lock contention under concurrent Antigravity + Codex access, and fixed stdout drain before process exit for large (>64 KB) responses.
+- **Cross-Project Recall & Config Clearing**: Fixed `traceConceptChain` returning empty for `projectId = "*"`, added automatic cross-project fallback when a new project has zero hits in global mode (while honoring explicit `cross_project: false`), fixed clearing optional config fields, and normalized Homebrew Cellar `node` paths to `/opt/homebrew/bin/node` in Codex `config.toml`.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
