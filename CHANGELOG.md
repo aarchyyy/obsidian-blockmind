@@ -5,6 +5,13 @@ All notable changes to **BlockMind** (`obsidian-blockmind`) will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-19
+
+### Fixed
+- **Reading View Detached Mounting & Mixed-Block Pairing (`src/editor/readingViewProcessor.ts`)**: Removed the `!this.containerEl.isConnected` early bailout that caused detached Obsidian `MarkdownPostProcessor` sections to skip mounting; replaced exclusive list/non-list branching and `i > 0` skipping with independent list-item and 1-to-1 top-level DOM block pairing (`selectBlocksForSection`, `collectTopLevelNonListDomBlocks`, `pairNonListBlocksToDom`) so compact `<h3>` + `<p>` + `<ul>/<ol>`, wrapped tables (`.table-wrapper`), callouts, and trailing `^ai-*` anchors all mount reliably. Registered the Reading View post-processor with `sortOrder = 100` to run after Obsidian's built-in wrappers.
+- **Resilient Sidebar Access & Reload Recovery (`src/main.ts`, `src/ui/settingsTab.ts`)**: Added a persistent `sparkles` top-bar view action button on every `MarkdownView` (works even when the left Ribbon is hidden via `showRibbon: false`), quietly restored a missing right-sidebar `blockmind-sidebar` tab on `onLayoutReady` (`active: false`) after plugin reload/upgrade, and added a quick "Open Sidebar" button in plugin settings.
+- **Zero-Jitter `+ Chat` Overlay, Live Preview Hover Stability & `.md` Sync (`styles.css`, `src/editor/livePreviewExtension.ts`, `src/main.ts`)**: Converted `.blockmind-add-bar` in Live Preview and Reading View into a zero-height overlay (`height: 0; overflow: visible; z-index: 30;`) with high-specificity theme-proof button rules to eliminate 22px layout jitter and list hover oscillation; added `shouldClearHoverOnMouseLeave()` + 220ms leave debounce so opening context menus or switching to DevTools does not dismiss `+ Chat`; extended `handleFileChanged` to call `notifyExternalChange` for `.md` files as well as `.ipynb`. Added 15 new regression tests across `tests/readingViewProcessor.test.ts` and `tests/livePreview.test.ts` (19 suites / 93 tests total).
+
 ## [0.3.1] - 2026-12-19
 
 ### Fixed
