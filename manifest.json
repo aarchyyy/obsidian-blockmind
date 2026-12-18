@@ -1,7 +1,7 @@
 {
   "id": "obsidian-blockmind",
   "name": "BlockMind",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minAppVersion": "1.5.0",
   "description": "Per-paragraph isolated AI study threads with hierarchical stage memory, prompt-cached prefix forking, distilled knowledge cards, bridge learning, Jupyter notebook support, and local SQLite MCP integration.",
   "author": "Archy",

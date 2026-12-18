@@ -1,7 +1,7 @@
 {
   "name": "blockmind",
   "displayName": "BlockMind",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Lightweight customizable AI learning engine: bridge-first prior knowledge recall, distilled Markdown+SQLite knowledge cards, concept dependency graph, mastery quizzes, and a 3-in-1 workbench.",
   "logo": "assets/logo.svg",
   "author": {

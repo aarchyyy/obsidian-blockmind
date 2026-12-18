@@ -1,6 +1,6 @@
 {
   "name": "obsidian-blockmind",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Per-paragraph isolated AI study threads with hierarchical stage memory, prompt-cached prefix forking, distilled knowledge cards, bridge learning, Jupyter notebook support, and local SQLite MCP integration.",
   "main": "main.js",
   "private": true,

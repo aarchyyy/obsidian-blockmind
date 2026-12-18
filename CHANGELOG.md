@@ -5,6 +5,12 @@ All notable changes to **BlockMind** (`obsidian-blockmind`) will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-19
+
+### Fixed
+- **`+ Chat` Hover Trigger Visibility & Styling (`styles.css`)**: Restored normal block flow (`height: auto; min-height: 22px; margin: 2px 0 4px 0;`) on `.blockmind-add-bar` to prevent zero-height block widget paint/overlap issues in Obsidian Live Preview and Reading View, and raised button selector specificity to `button.blockmind-add-btn` so Obsidian's default `button:not(.clickable-icon)` styles no longer override its height/background/contrast.
+- **Live Preview Pointer Lookup & File-Switch Rebuilds (`src/editor/livePreviewExtension.ts`)**: Added `resolveLineFromPointer()` with a `posAtDOM` fallback for Live Preview block widgets (tables, callouts, math, embeds) when `posAtCoords` returns `null` or throws, rebuilt `blockMindField` when `editorInfoField.file?.path` changes, reset `lastHoverBlockStart` on file switch, and guarded async `rAF`/dispatch calls with connection checks. Added unit tests in `tests/livePreview.test.ts` (18 suites / 78 tests total).
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
