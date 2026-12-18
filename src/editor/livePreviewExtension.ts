@@ -159,7 +159,7 @@ class EphemeralComposerWidget extends WidgetType {
   }
 }
 
-class AddThreadPillWidget extends WidgetType {
+export class AddThreadPillWidget extends WidgetType {
   constructor(
     private readonly threadManager: ThreadManager,
     private readonly sourcePath: string,
@@ -184,7 +184,7 @@ class AddThreadPillWidget extends WidgetType {
 
   toDOM(view: EditorView): HTMLElement {
     const host = document.createElement("div");
-    host.className = "blockmind-add-bar";
+    host.className = "blockmind-add-bar blockmind-cm-add-bar";
     host.contentEditable = "false";
     host.setAttribute("contenteditable", "false");
 
@@ -489,10 +489,19 @@ export function createBlockMindEditorExtension(
       private unsubs: Array<() => void> = [];
       private rafId: number | null = null;
       private refreshRafId: number | null = null;
+      private leaveTimer: ReturnType<typeof setTimeout> | null = null;
       private pendingRefresh = false;
       private lastHoverBlockStart: number | null = null;
 
+      private clearLeaveTimer = () => {
+        if (this.leaveTimer !== null) {
+          clearTimeout(this.leaveTimer);
+          this.leaveTimer = null;
+        }
+      };
+
       private onMouseMove = (e: MouseEvent) => {
+        this.clearLeaveTimer();
         if (e.buttons !== 0) return;
         const isLivePreview = this.view.state.field(
           editorLivePreviewField,
@@ -537,24 +546,32 @@ export function createBlockMindEditorExtension(
         });
       };
 
-      private onMouseLeave = () => {
+      private onMouseLeave = (e: MouseEvent) => {
         if (this.rafId !== null) {
           window.cancelAnimationFrame(this.rafId);
           this.rafId = null;
         }
-        this.lastHoverBlockStart = null;
-        if (!this.view.dom.isConnected) return;
-        const fallbackLine = this.view.hasFocus
-          ? this.view.state.doc.lineAt(this.view.state.selection.main.head)
-              .number - 1
-          : null;
-        try {
-          this.view.dispatch({
-            effects: setHoverBlockLineEffect.of(fallbackLine),
-          });
-        } catch {
-          // Ignore if view was destroyed
+        const related = e.relatedTarget as HTMLElement | null;
+        if (!shouldClearHoverOnMouseLeave(related)) {
+          return;
         }
+        this.clearLeaveTimer();
+        this.leaveTimer = setTimeout(() => {
+          this.leaveTimer = null;
+          this.lastHoverBlockStart = null;
+          if (!this.view.dom.isConnected) return;
+          const fallbackLine = this.view.hasFocus
+            ? this.view.state.doc.lineAt(this.view.state.selection.main.head)
+                .number - 1
+            : null;
+          try {
+            this.view.dispatch({
+              effects: setHoverBlockLineEffect.of(fallbackLine),
+            });
+          } catch {
+            // Ignore if view was destroyed
+          }
+        }, 220);
       };
 
       constructor(private view: EditorView) {
@@ -611,6 +628,7 @@ export function createBlockMindEditorExtension(
       destroy(): void {
         this.view.dom.removeEventListener("mousemove", this.onMouseMove);
         this.view.dom.removeEventListener("mouseleave", this.onMouseLeave);
+        this.clearLeaveTimer();
         if (this.rafId !== null) {
           window.cancelAnimationFrame(this.rafId);
         }
@@ -672,4 +690,26 @@ export function resolveLineFromPointer(
   const maxPos = view.state.doc.length;
   const clamped = Math.min(maxPos, Math.max(0, pos));
   return view.state.doc.lineAt(clamped).number - 1;
+}
+
+/**
+ * Determines whether a `mouseleave` from the editor DOM should schedule clearing
+ * the active `+ Chat` hover bar.
+ *
+ * Returns `false` when the pointer moves to a native context menu, DevTools, or
+ * outside the window (`relatedTarget === null`), or into an Obsidian `.menu` or
+ * BlockMind widget/bar so `+ Chat` stays visible while unfocused.
+ */
+export function shouldClearHoverOnMouseLeave(
+  relatedTarget: HTMLElement | null
+): boolean {
+  if (!relatedTarget) return false;
+  if (
+    relatedTarget.closest?.(
+      ".blockmind-add-bar, .blockmind-widget-root, .menu"
+    )
+  ) {
+    return false;
+  }
+  return true;
 }

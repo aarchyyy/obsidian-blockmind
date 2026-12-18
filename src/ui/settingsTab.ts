@@ -38,6 +38,7 @@ export interface BlockMindPluginHost {
   saveSettings(): Promise<void>;
   rebuildProjectIndex(): Promise<void>;
   reloadSidecarsAndIndex(): Promise<void>;
+  activateSidebarView(): Promise<void>;
   embedQuery(
     text: string,
     profile: PluginSettings["learningProfile"],
@@ -77,6 +78,20 @@ export class BlockMindSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     containerEl.createEl("h2", { text: "BlockMind — 段落级独立 AI 学习助手" });
+
+    new Setting(containerEl)
+      .setName("学习复习侧边栏")
+      .setDesc(
+        "查看当前笔记问答目录、跨文档复习卡片与概念链路（即使隐藏左侧 Ribbon 也可通过编辑器右上角星火按钮或此处打开）。"
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("打开侧边栏")
+          .setCta()
+          .onClick(() => {
+            void this.host.activateSidebarView();
+          })
+      );
 
     this.modelSectionEl = containerEl.createDiv();
     this.renderModelSelectionSection(this.modelSectionEl);

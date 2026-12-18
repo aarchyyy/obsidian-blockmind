@@ -21,52 +21,98 @@ body.blockmind-id-hidden .cm-line.cm-active .cm-blockid {
   font-size: 0.8em;
 }
 
-/* 2. Minimal Hover/Focus `+ Chat` Trigger Bar */
+/* 2. Minimal Hover/Focus `+ Chat` Trigger Bar (zero-jitter overlay + theme-proof) */
 .blockmind-add-bar {
-  display: flex;
-  align-items: center;
+  display: block;
   position: relative;
-  height: auto;
-  min-height: 22px;
+  height: 0;
+  min-height: 0;
   overflow: visible;
-  z-index: 10;
-  margin: 2px 0 4px 0;
-  padding: 0 2px;
-  pointer-events: auto;
+  z-index: 30;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
   visibility: visible;
   opacity: 1;
 }
 
-.blockmind-nb-add-bar {
-  position: static;
-  margin: 4px 0 2px 0;
+.blockmind-cm-add-bar > button.blockmind-add-btn {
+  position: absolute;
+  top: 0;
+  left: 0;
 }
 
-button.blockmind-add-btn {
-  display: inline-flex;
+.blockmind-rv-add-wrap > button.blockmind-add-btn {
+  position: absolute;
+  top: -4px;
+  left: 0;
+}
+
+.blockmind-rv-add-wrap-li > button.blockmind-add-btn {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.blockmind-nb-add-bar {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  pointer-events: auto;
+  position: static;
   height: auto;
   min-height: 22px;
+  margin: 4px 0 2px 0;
+  padding: 0 2px;
+  pointer-events: auto;
+}
+
+.blockmind-nb-add-bar > button.blockmind-add-btn {
+  position: static;
+}
+
+.markdown-source-view .blockmind-add-bar > button.blockmind-add-btn,
+.markdown-preview-view .blockmind-add-bar > button.blockmind-add-btn,
+.blockmind-add-bar > button.blockmind-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  pointer-events: auto;
+  box-sizing: border-box;
+  width: auto;
+  height: 20px;
+  min-height: 20px;
+  max-height: 24px;
+  margin: 0;
+  padding: 1px 9px;
+  font-family: var(--font-interface);
   font-size: 11px;
+  font-weight: 500;
   line-height: 1.2;
-  padding: 2px 10px;
+  letter-spacing: normal;
+  white-space: nowrap;
   border-radius: 999px;
   border: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
-  box-shadow: none;
+  background-color: var(--background-secondary);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
   color: var(--text-normal);
   cursor: pointer;
-  opacity: 0.92;
-  transition: all 0.14s ease;
+  opacity: 0.94;
+  visibility: visible;
+  z-index: 30;
+  transition: color 0.14s ease, border-color 0.14s ease,
+    background-color 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease;
 }
 
-button.blockmind-add-btn:hover {
+.markdown-source-view .blockmind-add-bar > button.blockmind-add-btn:hover,
+.markdown-preview-view .blockmind-add-bar > button.blockmind-add-btn:hover,
+.blockmind-add-bar > button.blockmind-add-btn:hover {
   opacity: 1;
   color: var(--text-accent);
   border-color: var(--interactive-accent);
   background: var(--background-secondary-alt);
+  background-color: var(--background-secondary-alt);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
 }
 
 .blockmind-add-plus {

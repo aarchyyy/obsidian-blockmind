@@ -77,6 +77,7 @@ export default class BlockMindPlugin
   private fileChangeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private notifySettingsTimer: ReturnType<typeof setTimeout> | null = null;
   private isBackfillingCommand = false;
+  private viewActionButtons = new Map<MarkdownView, HTMLElement>();
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -220,7 +221,8 @@ export default class BlockMindPlugin
         this.app,
         this.threadManager,
         () => this.settings
-      )
+      ),
+      100
     );
 
     this.notebookBridge = new NotebookViewBridge(
@@ -237,13 +239,30 @@ export default class BlockMindPlugin
 
     this.registerCommandsAndMenus();
 
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.ensureMarkdownViewActions();
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        this.ensureMarkdownViewActions();
+      })
+    );
+
     this.app.workspace.onLayoutReady(() => {
+      this.ensureMarkdownViewActions();
+      void this.ensureSidebarLeaf();
       this.notebookBridge.start();
       void this.initializeStores();
     });
   }
 
   onunload(): void {
+    for (const btn of this.viewActionButtons.values()) {
+      btn.remove();
+    }
+    this.viewActionButtons.clear();
     for (const timer of this.fileChangeTimers.values()) {
       clearTimeout(timer);
     }
@@ -349,7 +368,8 @@ export default class BlockMindPlugin
     const content = toReadableStudyContent(file.path, raw);
     const project = resolveProjectForPath(file.path, this.settings);
     this.bm25.indexDocument(file.path, project.id, content);
-    if (file.extension.toLowerCase() === "ipynb") {
+    const ext = file.extension.toLowerCase();
+    if (ext === "ipynb" || ext === "md") {
       this.threadManager.notifyExternalChange(file.path);
     }
   }
@@ -650,6 +670,48 @@ export default class BlockMindPlugin
         });
       })
     );
+  }
+
+  private ensureMarkdownViewActions(): void {
+    for (const [view, btn] of this.viewActionButtons.entries()) {
+      if (!btn.isConnected) {
+        this.viewActionButtons.delete(view);
+      }
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) continue;
+      const existing = this.viewActionButtons.get(view);
+      if (existing && existing.isConnected) continue;
+      if (typeof view.addAction !== "function") continue;
+      const btn = view.addAction(
+        "sparkles",
+        "打开 BlockMind 学习复习侧边栏",
+        () => {
+          void this.activateSidebarView();
+        }
+      );
+      btn.addClass("blockmind-view-action");
+      this.viewActionButtons.set(view, btn);
+    }
+  }
+
+  private async ensureSidebarLeaf(): Promise<void> {
+    const { workspace } = this.app;
+    if (workspace.getLeavesOfType(VIEW_TYPE_BLOCKMIND_SIDEBAR).length > 0) {
+      return;
+    }
+    try {
+      const rightLeaf = workspace.getRightLeaf(false);
+      if (rightLeaf) {
+        await rightLeaf.setViewState({
+          type: VIEW_TYPE_BLOCKMIND_SIDEBAR,
+          active: false,
+        });
+      }
+    } catch {
+      // Ignore if workspace does not expose a right sidebar
+    }
   }
 
   async activateSidebarView(): Promise<void> {
