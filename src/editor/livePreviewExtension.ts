@@ -456,6 +456,13 @@ export function createBlockMindEditorExtension(
       ) {
         shouldRebuild = true;
       }
+      if (
+        !shouldRebuild &&
+        tr.startState.field(editorInfoField, false)?.file?.path !==
+          tr.state.field(editorInfoField, false)?.file?.path
+      ) {
+        shouldRebuild = true;
+      }
       for (const eff of tr.effects) {
         if (
           eff.is(refreshBlockMindEffect) ||
@@ -508,19 +515,24 @@ export function createBlockMindEditorExtension(
         if (this.rafId !== null) return;
         const x = e.clientX;
         const y = e.clientY;
+        const hoverTarget = target;
         this.rafId = window.requestAnimationFrame(() => {
           this.rafId = null;
-          const pos = this.view.posAtCoords({ x, y }, false);
-          if (pos === null) return;
-          const line = this.view.state.doc.lineAt(pos).number - 1;
+          if (!this.view.dom.isConnected) return;
+          const line = resolveLineFromPointer(this.view, x, y, hoverTarget);
+          if (line === null) return;
           const blocks = getBlocksCached(this.view.state.doc);
           const block = findBlockAtLine(blocks, line);
           const nextStart = block ? block.startLine : null;
           if (nextStart !== this.lastHoverBlockStart) {
             this.lastHoverBlockStart = nextStart;
-            this.view.dispatch({
-              effects: setHoverBlockLineEffect.of(line),
-            });
+            try {
+              this.view.dispatch({
+                effects: setHoverBlockLineEffect.of(line),
+              });
+            } catch {
+              // Ignore if view was destroyed before frame fired
+            }
           }
         });
       };
@@ -531,13 +543,18 @@ export function createBlockMindEditorExtension(
           this.rafId = null;
         }
         this.lastHoverBlockStart = null;
+        if (!this.view.dom.isConnected) return;
         const fallbackLine = this.view.hasFocus
           ? this.view.state.doc.lineAt(this.view.state.selection.main.head)
               .number - 1
           : null;
-        this.view.dispatch({
-          effects: setHoverBlockLineEffect.of(fallbackLine),
-        });
+        try {
+          this.view.dispatch({
+            effects: setHoverBlockLineEffect.of(fallbackLine),
+          });
+        } catch {
+          // Ignore if view was destroyed
+        }
       };
 
       constructor(private view: EditorView) {
@@ -576,7 +593,12 @@ export function createBlockMindEditorExtension(
       }
 
       update(update: ViewUpdate): void {
-        if (update.selectionSet || update.docChanged) {
+        const prevPath = update.startState.field(editorInfoField, false)?.file?.path;
+        const nextPath = update.state.field(editorInfoField, false)?.file?.path;
+        if (prevPath !== nextPath) {
+          this.lastHoverBlockStart = null;
+        }
+        if (update.selectionSet || update.docChanged || prevPath !== nextPath) {
           const line = update.state.field(activeBlockLineField, false);
           if (line !== null && line !== undefined) {
             const blocks = getBlocksCached(update.state.doc);
@@ -602,4 +624,52 @@ export function createBlockMindEditorExtension(
   );
 
   return [activeBlockLineField, blockMindField, coordinatorPlugin];
+}
+
+/**
+ * Resolves a 0-indexed document line from pointer coordinates, falling back to
+ * `posAtDOM` so hovering Live Preview block widgets (tables, math, callouts,
+ * embeds) reliably exposes the `+ Chat` pill.
+ */
+export function resolveLineFromPointer(
+  view: {
+    posAtCoords: (
+      coords: { x: number; y: number },
+      precise: false
+    ) => number | null;
+    posAtDOM: EditorView["posAtDOM"];
+    contentDOM: HTMLElement;
+    state: { doc: Text };
+  },
+  x: number,
+  y: number,
+  target: HTMLElement | null
+): number | null {
+  let pos: number | null = null;
+  try {
+    pos = view.posAtCoords({ x, y }, false);
+  } catch {
+    pos = null;
+  }
+
+  if (pos === null && target && view.contentDOM?.contains?.(target)) {
+    let cur: HTMLElement | null = target;
+    while (cur && cur !== view.contentDOM) {
+      try {
+        const candidate = view.posAtDOM(cur);
+        if (typeof candidate === "number" && Number.isFinite(candidate)) {
+          pos = candidate;
+          break;
+        }
+      } catch {
+        // Walk up to the widget wrapper managed by CodeMirror
+      }
+      cur = cur.parentElement;
+    }
+  }
+
+  if (pos === null) return null;
+  const maxPos = view.state.doc.length;
+  const clamped = Math.min(maxPos, Math.max(0, pos));
+  return view.state.doc.lineAt(clamped).number - 1;
 }
